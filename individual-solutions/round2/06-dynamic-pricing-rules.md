@@ -1,5 +1,7 @@
 # Dynamic Pricing Rules System
 
+> **Source:** [Hello Interview — Design a Pricing System](https://www.hellointerview.com/community/questions/pricing-system/cmri6hc6y1o9908adc1e8n2n3?company=Agoda) — browser-verified prompt associated with Agoda; no visible round or numeric constraints.
+
 ## 1. Clarifying questions
 
 - Rule authors, approval workflow, and regulatory controls?

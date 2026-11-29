@@ -1,5 +1,7 @@
 # Supplier Bookings API Review and Production Testing
 
+> **Source:** [LeetCode — Agoda interview experience, Staff Software Engineer](https://leetcode.com/discuss/post/8577055/agoda-interview-experience-staff-softwar-2rqj/) — browser-verified Staff platform-round report, posted October 18, 2026.
+
 ## 1. Clarifying questions
 
 - Is the stated 100 requests/minute total or per supplier, and what is the burst/page size?

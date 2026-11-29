@@ -1,5 +1,7 @@
 # Concert Booking / Flash Sale
 
+> **Source:** [LeetCode — Agoda Bangkok Staff Software Engineer, July–August 2025](https://leetcode.com/discuss/interview-experience/7082771) — browser-verified architecture-round report emphasizing flash-sale bottlenecks, trade-offs, scale, metrics, and telemetry.
+
 ## 1. Clarifying questions
 
 - Assigned seats, GA, or both?

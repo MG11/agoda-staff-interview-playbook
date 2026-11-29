@@ -1,5 +1,7 @@
 # Improve a Flight Aggregator
 
+> **Source:** [LeetCode — Agoda Staff Software Engineer, Bangkok, May 2026](https://leetcode.com/discuss/post/8487700) — browser-verified platform-round report covering an incomplete flight search/booking aggregator and booking-service review.
+
 ## 1. Clarifying questions
 
 - Supplier count, quotas, costs, feeds, and latency?

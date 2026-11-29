@@ -1,5 +1,7 @@
 # Flight Pricing API for External Vendors
 
+> **Source:** [Hello Interview — Design a Flight Pricing System for External Vendors](https://www.hellointerview.com/community/questions/flight-pricing-system/cmspdh2ze07gq08ad2s41j7q7?company=Agoda) — browser-verified prompt with Agoda visible under “Asked at”; no round or numeric scale was shown.
+
 ## 1. Clarifying questions
 
 - Are we exposing supplier cost, calculated sell price, or an immutable quote?

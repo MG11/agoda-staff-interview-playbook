@@ -1,5 +1,7 @@
 # Flight Search with Metered Vendor APIs
 
+> **Source:** [Hello Interview — Design a Flight Search System](https://www.hellointerview.com/community/questions/flight-search-system/cmqo58osk0wqc09adkzqvpiwr?company=Agoda) — browser-verified prompt associated with Agoda; each vendor API call has a cost, while supplier count and TTL were not stated.
+
 ## 1. Clarifying questions
 
 - Cost model: per call, per result, quota tier, or contractual daily cap?

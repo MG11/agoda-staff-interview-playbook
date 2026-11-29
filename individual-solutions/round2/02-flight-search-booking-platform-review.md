@@ -1,5 +1,7 @@
 # Flight Search and Booking Platform Review
 
+> **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 2 platform report from the September–October 2026 selected-candidate experience.
+
 ## 1. Clarifying questions
 
 - Does the supplied design own inventory or only aggregate supplier offers?

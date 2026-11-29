@@ -1,5 +1,7 @@
 # Payment System with Daily Batches at 10,000 TPS
 
+> **Source:** [Hello Interview — Design a Payment System](https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda) — browser-verified prompt containing daily batching and 10,000 TPS.
+
 > **Evidence note:** The full prompt and 10,000-TPS constraint were browser-verified, but Agoda was not visible in the rendered company list. Treat this as high-value payment practice rather than a confirmed Agoda Round 3 assignment.
 
 ## 1. Clarifying questions

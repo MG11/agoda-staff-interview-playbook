@@ -1,5 +1,7 @@
 # Flight Search Across 20–200 Suppliers
 
+> **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 3 architecture report dated October 8, 2026.
+
 ## 1. Clarifying questions
 
 - Must all suppliers run, or may a planner select a subset?

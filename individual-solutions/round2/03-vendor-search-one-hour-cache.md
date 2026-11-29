@@ -1,5 +1,7 @@
 # Improve a Vendor Search Service with One-Hour Results
 
+> **Source:** [LeetCode — Agoda Staff Backend Interview Experience, one-day fast track](https://leetcode.com/discuss/post/8540150/agoda-staff-backend-interview-experience-g36h) — browser-verified Staff platform/code-review report, posted September 26, 2026.
+
 ## 1. Clarifying questions
 
 - Is one hour a hard maximum age, a normal TTL, or a stale fallback limit?

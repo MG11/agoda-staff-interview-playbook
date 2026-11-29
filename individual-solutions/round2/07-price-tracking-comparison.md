@@ -1,5 +1,7 @@
 # Price Tracking and Comparison
 
+> **Source:** [Hello Interview — Design a Price Tracking and Comparison Platform](https://www.hellointerview.com/community/questions/product-price-tracker/cmpele7t907y00ead5ml3e2qc?company=Agoda) — browser-verified prompt associated with Agoda, Meta, and Expedia; no polling frequency or scale was stated.
+
 ## 1. Clarifying questions
 
 - Product types: retail products, hotels, flights, or generic?

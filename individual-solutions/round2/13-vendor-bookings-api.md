@@ -1,5 +1,7 @@
 # Vendor Bookings API
 
+> **Source:** [Jointaro — Agoda Senior Software Engineer interview, Bangkok](https://www.jointaro.com/interviews/companies/agoda/experiences/senior-software-engineer-bangkok-july-16-2025-no-offer-negative-01bd1ff6/) — browser-verified July 16, 2025 Technical 2 HLD report.
+
 ## 1. Clarifying questions
 
 - How many vendors, request rate, booking volume, and retention?

@@ -1,5 +1,7 @@
 # Distributed Key-Value Store
 
+> **Source:** [LeetCode — Agoda Software Engineer, Bangkok, December 2021](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer) — browser-verified Round 3 report covering CAP, eventual consistency, and key-range routing.
+
 ## 1. Clarifying questions
 
 - `GET/PUT/DELETE` only, or TTL, scan, CAS, and watch?

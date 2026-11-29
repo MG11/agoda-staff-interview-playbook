@@ -1,5 +1,7 @@
 # Compare Architectures and Design a New System
 
+> **Source:** [Reddit — Backend Staff/SSE Agoda interview experience](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) — browser-verified October 2025 Round 3 report; the exact new-system problem was not disclosed.
+
 The reported prompt does not identify the supplied diagrams or new product. Do not invent them. Use this repeatable Staff-level evaluation and instantiate it with the interviewer’s requirements.
 
 ## 1. Clarifying questions

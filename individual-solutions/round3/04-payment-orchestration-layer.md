@@ -1,5 +1,7 @@
 # Multi-Party Payment Orchestration Layer
 
+> **Source:** [Hello Interview — Design a Payment Orchestration Layer](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda) — browser-verified prompt visibly associated with Agoda and PayPal; no numeric throughput was stated.
+
 ## 1. Clarifying questions
 
 - Pay-in only, or also split settlement/payout?

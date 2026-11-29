@@ -1,5 +1,7 @@
 # Hotel Inventory Aggregation
 
+> **Source:** [LeetCode — Agoda Senior Software Engineer Interview Experience](https://leetcode.com/discuss/interview-experience/6859065) — browser-verified June 19, 2025 platform-round report combining internal inventory with external hotel providers.
+
 ## 1. Clarifying questions
 
 - Internal inventory owner versus external providers?

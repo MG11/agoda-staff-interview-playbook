@@ -1,5 +1,7 @@
 # Flight Booking System
 
+> **Source:** [Reddit — Backend Staff/SSE Agoda interview experience](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) — browser-verified October 2025 platform-round report covering contention, payment failures, and aggregator synchronization.
+
 ## 1. Clarifying questions
 
 - Does Agoda own any inventory or is every seat supplier-owned?

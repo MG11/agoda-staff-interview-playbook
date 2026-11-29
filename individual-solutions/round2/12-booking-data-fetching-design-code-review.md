@@ -1,5 +1,7 @@
 # Review a Booking/Data-Fetching Design and Code
 
+> **Source:** [LeetCode — Agoda Bangkok Staff Software Engineer, July–August 2025](https://leetcode.com/discuss/interview-experience/7082771) — browser-verified platform-round report covering architecture, REST/authentication, code review, and QA.
+
 ## 1. Clarifying questions
 
 - Who consumes the data: suppliers, internal services, or customers?

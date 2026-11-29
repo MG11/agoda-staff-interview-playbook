@@ -1,5 +1,7 @@
 # Payment Gateway for 10 Million DAU
 
+> **Source:** [LeetCode — Agoda Staff Software Engineer, Bangkok, May 2026](https://leetcode.com/discuss/post/8487700) — browser-verified Round 3 report specifying a payment gateway for 10 million DAU, external-provider integration, and reconciliation.
+
 ## 1. Clarifying questions
 
 - Gateway/processor role, countries, currencies, and payment methods?

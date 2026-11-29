@@ -1,5 +1,7 @@
 # Movie-Seat Booking
 
+> **Source:** [LeetCode — Agoda Software Engineer, Bangkok, December 2021](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer) — browser-verified candidate report.
+
 > **Evidence note:** The 2021 Agoda report contains this discussion, but it appeared in a later development-manager round rather than Round 3. It remains useful contention and payment-flow practice.
 
 ## 1. Clarifying questions

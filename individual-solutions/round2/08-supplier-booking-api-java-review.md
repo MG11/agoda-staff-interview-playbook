@@ -1,5 +1,7 @@
 # Supplier Booking API and Java Code Review
 
+> **Source:** [LeetCode — Agoda Staff Software Engineer Interview Experience](https://leetcode.com/discuss/post/8292630) — browser-verified May 25, 2026 Staff platform/system-design report specifying 10–20 suppliers and roughly 100 peak requests/minute.
+
 ## 1. Clarifying questions
 
 - Confirm 10–20 suppliers and ~100 requests/minute total.

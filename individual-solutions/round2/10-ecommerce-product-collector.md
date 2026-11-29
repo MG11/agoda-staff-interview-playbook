@@ -1,5 +1,7 @@
 # E-commerce Product Information Collector for 100+ Vendors
 
+> **Source:** [Hello Interview — Design an E-commerce Product Information Collector](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda) — browser-verified Agoda-associated prompt specifying 100+ vendors and hourly expiry.
+
 ## 1. Clarifying questions
 
 - Product identifier quality: GTIN/UPC/ISBN or merchant-specific?

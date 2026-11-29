@@ -1,5 +1,7 @@
 # High-Traffic Ticket Booking System
 
+> **Prompt source:** [Hello Interview — Design a Ticket Booking System](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda). **Confirmed Agoda variant:** [LeetCode — Concert booking / flash sale](https://leetcode.com/discuss/interview-experience/7082771).
+
 > **Evidence note:** This is retained because it was in the supplied question bank and is strong preparation for the directly reported Agoda concert flash-sale design. The rendered Hello Interview ticket page did not independently show Agoda in its visible company list.
 
 ## 1. Clarifying questions

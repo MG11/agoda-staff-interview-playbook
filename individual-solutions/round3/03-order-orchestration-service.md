@@ -1,5 +1,7 @@
 # Order Orchestration Service
 
+> **Source:** [Hello Interview — Design an Order Orchestration Service](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda) — browser-verified prompt with Agoda visibly associated; no round, volume, or mandated protocol was shown.
+
 ## 1. Clarifying questions
 
 - Product/order type and participating domains?
