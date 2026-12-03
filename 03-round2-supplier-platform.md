@@ -97,7 +97,7 @@ Example response:
   ],
   "page": {
     "next_cursor": "opaque-signed-token",
-    "sync_upper_sequence": 918273,
+    "watermark_feed_seq": 918273,
     "has_more": true
   },
   "freshness": {
@@ -113,36 +113,35 @@ Errors:
 | `400` | Invalid range/filter/limit |
 | `401` | Missing or invalid client identity |
 | `403` | Valid identity lacks booking scope |
-| `410` | Cursor or sync token expired; restart from documented checkpoint |
+| `410` | Sync cursor older than feed retention (resync from a snapshot, then replay from its `as_of_feed_seq`), or browse cursor expired (restart the pass) |
 | `429` | Quota exceeded, with `Retry-After` |
-| `503` | Serving projection unavailable or too stale for contract |
+| `503` | Serving projection unavailable, or staler than the request's `max_staleness` (documented default); otherwise serve `200` with `projection_as_of` |
 
 Use bounded ranges, for example:
 
 - `limit`: 1–500.
 - `updated` range: maximum 24 hours.
 - `checkin` range: maximum 90 days.
-- Cursor lifetime: long enough to finish a sync, for example 24 hours.
+- Cursor lifetime: a browse cursor long enough to finish a pass, for example 24 hours; a change-feed checkpoint as long as the feed retains its position, for example 30 days (section 4).
 
 ## 4. Cursor pagination and incremental synchronization
 
 Offset pagination is incorrect for a changing data set and becomes increasingly expensive.
 
-For **incremental synchronization**, page an immutable per-supplier change log, not a mutable current-state table. Capture the current upper sequence on the first request and keep it in every cursor:
+For **incremental synchronization**, page an immutable per-supplier change feed in **commit order**, not a mutable current-state table and not an insert-time sequence.
 
-```text
-(sequence ASC)
-```
+**Why an insert-time sequence skips changes:** a sequence/identity value is assigned at insert, not at commit. Transaction A gets 101, B gets 102, and B commits first. A reader returns 102 and the client checkpoints it; when A commits, 101 is behind the cursor and is never delivered. Fixing an upper bound on the first page does not prevent this.
 
-The opaque, authenticated cursor contains:
+**Preferred: commit-ordered `feed_seq`.** CDC (logical decoding or the binlog) delivers transactions in commit order; partition the CDC topic by `supplier_id` (or let the projector read the commit-ordered log directly). A single serial projector per partition assigns a contiguous `feed_seq` with `UNIQUE(supplier_id, feed_seq)` and commits batches serially, storing its source position (LSN/binlog offset) and last `feed_seq` in the same transaction as the batch. The unique constraint also fences a zombie projector after a rebalance. Because `feed_seq` N commits only after every lower value, nothing can appear behind a reader.
+
+The opaque, signed cursor contains:
 
 ```json
 {
   "tenant": "supplier-17",
   "filter_hash": "...",
-  "upper_sequence": 918273,
-  "last_sequence": 918000,
-  "expires_at": "2026-11-30T11:00:00Z"
+  "after_feed_seq": 918000,
+  "key_id": "cursor-key-2026-11"
 }
 ```
 
@@ -154,23 +153,40 @@ Query:
 SELECT ...
 FROM supplier_booking_change
 WHERE supplier_id = :supplier_id
-  AND sequence > :last_sequence
-  AND sequence <= :upper_sequence
-ORDER BY sequence
+  AND feed_seq > :after_feed_seq
+ORDER BY feed_seq
 LIMIT :limit_plus_one;
 ```
 
-This gives stable page boundaries because log rows do not move after insertion. Each record includes `booking_id`, `version`, operation (`UPSERT`/`DELETE`), and current supplier-safe payload. Cancellations/deletions are explicit tombstones. The client stores the returned checkpoint only after applying the whole page.
+Each response returns `watermark_feed_seq`, the supplier's last committed `feed_seq`: a closed watermark, so nothing at or below it can appear later. Each record includes `booking_id`, `version`, operation (`UPSERT`/`DELETE`), and current supplier-safe payload. Cancellations/deletions are explicit tombstones. The client stores the returned checkpoint only after applying the whole page. Delivery is at-least-once; clients dedupe by `(booking_id, version)`.
 
-For a **current-state browse** such as future check-ins, keyset pagination on a unique indexed tuple such as `(checkin_date, booking_id)` is efficient, but do not call it a snapshot while rows can change. If strict snapshot semantics are required, persist a server-side/materialized snapshot or use a database snapshot token that remains valid across pages. Otherwise document weak traversal semantics and direct synchronization clients to the change feed.
+**Cursor expiry is separate from retention.** Token validity (signature, key rotation) is one clock; feed retention (for example 30 days) is another, and a checkpoint stays valid while its position is retained. A cursor older than retention returns `410 Gone`: the client resynchronizes from a snapshot export, whose `as_of_feed_seq` is read in the same database snapshot as its rows, then replays the feed from that watermark. Existing insert-sequence cursors cannot be mapped exactly; at cutover, answer them with `410` and stagger the resyncs by supplier.
+
+**Alternative without CDC — PostgreSQL 13+ direct polling.** Add `txid xid8 NOT NULL DEFAULT pg_current_xact_id()`, index `(txid, sequence)`, and use `(txid, sequence)` as the cursor:
+
+```sql
+WHERE (txid, sequence) > (:txid, :seq)
+  AND txid < pg_snapshot_xmin(pg_current_snapshot())
+ORDER BY txid, sequence
+LIMIT :n
+```
+
+- Ordering by `(txid, sequence)` is required; filtering by xmin while ordering only by `sequence` still skips. Counterexample: F (xid 700) inserts sequence 90 and stays open; G (xid 540) inserts 95 and commits; with xmin 550, the reader returns 95, and when F commits, 90 is behind the cursor.
+- A long-running write transaction on the same server stalls the feed. Bound it with `idle_in_transaction_session_timeout` and, in PostgreSQL 17+, `transaction_timeout`; alert on the oldest transaction age. A stall is visible and recoverable; a skip is silent.
+- `xid8` values survive physical replication and failover, but not logical migration or replatforming; then force a resync and re-baseline cursors.
+- Sources: Tom Wang, "Transactional Outbox in Postgres: Polling vs CDC," https://tomcn.uk/news/2026-11-06-transactional-outbox-postgres-polling-vs-cdc (November 6, 2026), which also notes that Watermill's Postgres adapter keys on `(transaction_id, offset)`; PostgreSQL documentation for `pg_current_xact_id` and `pg_snapshot_xmin` (13+) and `transaction_timeout` (17+).
+
+**Kafka-backed alternative:** the cursor is a vector of per-partition offsets read with `isolation.level=read_committed`, so consumers read only up to the last stable offset (LSO) and never pass an open transaction.
+
+For a **current-state browse** such as future check-ins, keyset pagination on a unique indexed tuple such as `(checkin_date, booking_id)` is efficient, but do not call it a snapshot while rows can change. If strict snapshot semantics are required, persist a server-side/materialized snapshot or use a database snapshot token that remains valid across pages. Otherwise document weak traversal semantics and direct synchronization clients to the change feed. A client that bootstraps by browsing starts the feed from the first page's `watermark_feed_seq`, so any row that changed during the traversal still arrives through the feed.
 
 Preferred external synchronization model:
 
 ```http
-GET /v1/booking-changes?after=<opaque-sequence>&limit=500
+GET /v1/booking-changes?after=<opaque-cursor>&limit=500
 ```
 
-Do not promise exactly-once delivery over HTTP. Promise ordered, replayable, at-least-once delivery and give clients stable deduplication identifiers.
+Do not promise exactly-once delivery over HTTP. Promise ordered, replayable, at-least-once delivery and give clients stable deduplication identifiers (`booking_id`, `version`).
 
 ## 5. Target architecture
 
@@ -182,10 +198,14 @@ flowchart LR
     end
     Checkout[Checkout / Internal Booking API] -->|same local transaction| Primary
     Checkout -->|same local transaction| Outbox
-    Outbox -. CDC .-> Kafka[(Booking Change Log)]
-    Kafka -. booking events .-> Projector[Supplier Projection Workers]
-    Projector --> Serving[(Supplier Booking Read Store)]
-    Projector --> Checkpoints[(Projection Checkpoints)]
+    Outbox -. CDC in commit order .-> Kafka[("Booking Change Log, partitioned by supplier_id")]
+    Kafka -. booking events .-> Projector["Serial projector per partition (assigns feed_seq)"]
+    subgraph ReadDB["Supplier read store (batch + checkpoint in one transaction)"]
+        Serving[("Projection + change feed")]
+        Checkpoints[("Checkpoint: source LSN + last feed_seq")]
+    end
+    Projector --> Serving
+    Projector --> Checkpoints
 
     Supplier[External Supplier] --> Edge[WAF / API Gateway]
     Edge --> Auth[OAuth2 + mTLS / Policy]
@@ -300,7 +320,7 @@ For immutable changes:
 ```text
 supplier_booking_change(
   supplier_id,
-  sequence,
+  feed_seq,          -- UNIQUE(supplier_id, feed_seq); contiguous, commit-ordered
   booking_id,
   booking_version,
   operation,
@@ -309,7 +329,7 @@ supplier_booking_change(
 )
 ```
 
-Partition large change history by time, optionally subpartition/hash by `supplier_id`. Archive old immutable changes to object storage according to contract.
+Partition large change history by time, optionally subpartition/hash by `supplier_id`. PostgreSQL unique indexes on a partitioned table must include the partition key, so with time partitions also fence the projector with a conditional checkpoint update (`WHERE last_feed_seq = :expected`). Archive old immutable changes to object storage according to contract.
 
 Use database row-level security only as defense in depth. Correct tenant predicates and service authorization remain mandatory.
 
@@ -338,6 +358,7 @@ Replication policy:
 - Asynchronous read replicas for scale.
 - Route reads only to replicas whose lag is within the API freshness budget.
 - On excessive lag, either route to the serving primary, return a declared stale response, or fail with `503`; never silently violate the contract.
+- RPO/RTO by data class: the booking OLTP needs RPO ≈ 0 through synchronous/quorum replication and RTO in minutes; the supplier read store is derived, so recovery is a snapshot plus CDC replay and RTO is the catch-up time.
 
 ## 9. Authentication and tenant isolation
 
@@ -354,12 +375,11 @@ Every cache key, query, metric label policy, audit record, and cursor must prese
 
 ## 10. Rate limiting and overload
 
-Use hierarchical token buckets:
+A token bucket admits up to `B + r·T` requests over a window `T` (burst plus refill) and is not aligned to a billing day, so it cannot enforce a hard daily quota. Layer the controls:
 
-1. Global API capacity.
-2. Per-supplier contract quota.
-3. Per-endpoint cost quota.
-4. Concurrency limit for expensive exports/ranges.
+1. Hard daily quota, where the contract has one: an atomic counter per `(supplier_id, billing_day)`, with the day computed in the contract's timezone. Reserve before executing, commit on success, release on our own failure; lease budget chunks to instances/regions (unused leases expire or return to the pool) to avoid a hot counter; reconcile against metered usage.
+2. Token buckets only for per-second smoothing: global API capacity, per-supplier contract rate, per-endpoint cost.
+3. Per-supplier concurrency limit for expensive exports/ranges.
 
 Return:
 
@@ -369,6 +389,8 @@ Retry-After: 10
 X-RateLimit-Limit: 120
 X-RateLimit-Remaining: 0
 ```
+
+When the daily quota is exhausted, `Retry-After` points to the start of the next billing day.
 
 Protect the database with:
 
@@ -408,7 +430,7 @@ Never omit supplier identity. Add TTL jitter to avoid synchronized expiry. Use s
 1. Internal booking transaction commits booking and outbox row atomically.
 2. CDC publishes an event with booking ID, version, supplier, and operation.
 3. Projector validates schema and applies only a newer version.
-4. Projector advances a durable partition checkpoint after applying data.
+4. In the same transaction, the projector appends the change with the next `feed_seq` and advances its checkpoint (source position + last `feed_seq`).
 5. API reports `projection_as_of` so freshness is observable.
 6. Reconciliation compares authoritative and projected counts/versions and repairs gaps.
 
@@ -416,9 +438,9 @@ Never omit supplier identity. Add TTL jitter to avoid synchronized expiry. Use s
 
 1. Gateway authenticates client and derives supplier.
 2. Rate limiter admits request.
-3. API verifies cursor signature, tenant, filter hash, and expiry.
-4. API queries by `(supplier_id, sequence)` or keyset tuple.
-5. API returns records, next cursor/checkpoint, and freshness.
+3. API verifies cursor signature, tenant, and filter hash, and that the position is still retained (otherwise `410`).
+4. API queries by `(supplier_id, feed_seq)` for sync or by a keyset tuple for browse.
+5. API returns records, next cursor, `watermark_feed_seq`, and `projection_as_of`.
 6. Supplier applies records idempotently and persists checkpoint.
 
 ## 13. Failure scenarios
@@ -431,7 +453,8 @@ Never omit supplier identity. Add TTL jitter to avoid synchronized expiry. Use s
 | Projector crashes after DB write before acknowledgment | Event redelivers; version check makes it idempotent. |
 | Serving replica lags | Remove it from eligible reads; route or fail according to freshness policy. |
 | Cache unavailable | Bypass with bounded load; rate-limit to protect store. |
-| Supplier retries page | The immutable change-log cursor returns the same bounded sequence range; duplicate application is safe. Current-state browse follows its separately documented consistency contract. |
+| Supplier retries page | The same `after_feed_seq` returns the same records in the same order, possibly followed by newer ones; duplicates are safe because clients dedupe by `(booking_id, version)`. Current-state browse follows its separately documented consistency contract. |
+| Zombie projector after rebalance | `UNIQUE(supplier_id, feed_seq)` or the conditional checkpoint update rejects its batch; only the current owner advances the feed. |
 | Cursor tampered or reused by another tenant | Signature/tenant validation rejects it. |
 | Deployment changes event schema | Compatibility check in CI; dual-read/write or tolerant consumer; canary and rollback. |
 
@@ -451,6 +474,7 @@ Give a layered answer, not just “unit and integration tests.”
 
 - API plus real database/container.
 - Keyset pagination under concurrent inserts/updates.
+- Commit-order feed: transaction A gets the lower insert sequence but commits after B has been read and checkpointed; A's change is still delivered (an insert-time sequence fails this test).
 - Outbox/CDC/projector replay and duplicate events.
 - Replica-lag routing.
 - OAuth/mTLS and cross-tenant negative tests.
@@ -506,7 +530,7 @@ Metrics:
 - Projection end-to-end lag and oldest unprocessed event.
 - Event duplicate, out-of-order, DLQ, and replay counts.
 - Replica lag, connection pool, query latency, and rows scanned.
-- Cursor expiry/invalidity.
+- Cursor invalidity and `410` resyncs (cursors older than retention).
 - Reconciliation mismatch age/count.
 
 ---
@@ -610,14 +634,41 @@ The orchestrator owns:
 
 Do not let connectors write directly to the shared cache or booking database.
 
+Each connector also publishes a versioned **capability manifest** — holds, cancellation, revalidation, push/webhooks, rate and daily caps, timeouts, currencies, idempotency support — so the orchestrator and booking flow read capabilities instead of hard-coding supplier branches. A new connector or manifest change passes sandbox certification (contract tests against the supplier sandbox, including error, timeout, and duplicate cases) before a production canary.
+
 ## 6. Call pattern
 
 - Fan out in parallel, not sequentially.
 - Set a total client deadline and smaller per-supplier budgets.
-- Use per-supplier bulkheads, quotas, and circuit breakers.
+- Use per-supplier bulkheads, concurrency caps, and circuit breakers.
+- Enforce a supplier's hard daily cap with an atomic counter per `(supplier_id, billing_day)` in the supplier's contractual timezone: reserve → commit/release, lease budget chunks to instances/regions, and reconcile against supplier-reported usage. Token buckets only smooth the per-second rate. Keep reserved capacity for booking revalidation, which is more valuable than speculative search.
 - Return useful partial results by the client deadline.
 - Let selected background tasks finish if late results have value and store them for later reads.
 - Cancel work that no longer has business value.
+
+### Asynchronous search contract
+
+```http
+POST /v1/searches                         # 202 Accepted + search_id + Location
+GET  /v1/searches/{search_id}?cursor=...  # 200: results since the cursor + completeness
+```
+
+```json
+{
+  "status": "PARTIAL",
+  "suppliers_total": 20,
+  "suppliers_responded": 17,
+  "missing": [
+    {"supplier_id": "sup-4", "reason": "TIMEOUT"},
+    {"supplier_id": "sup-9", "reason": "CIRCUIT_OPEN"},
+    {"supplier_id": "sup-12", "reason": "QUOTA_EXHAUSTED"}
+  ],
+  "results": ["..."],
+  "next_cursor": "opaque-signed-token"
+}
+```
+
+Clients poll with `next_cursor` until `status` is `COMPLETE` or the search deadline passes. While results are partial, label prices "from" or "cheapest found", never "lowest".
 
 ## 7. Indexing durable results
 
@@ -641,7 +692,7 @@ For high-volume search, object storage or a document/wide-column store may hold 
 
 - Open circuit after a measured threshold.
 - Use the last valid snapshot within the stale policy.
-- Return completeness metadata, for example `17/20 suppliers responded`.
+- Return `200` with `status: "PARTIAL"` and completeness metadata, for example `suppliers_total: 20`, `suppliers_responded: 17`, and `missing[]` with reasons such as `CIRCUIT_OPEN`.
 - Avoid retry storms.
 - Continue probing with limited half-open requests.
 - Alert on business coverage, not only HTTP errors.
@@ -663,16 +714,16 @@ For high-volume search, object storage or a document/wide-column store may hold 
 
 Never book directly from cached search state:
 
-1. Client selects an offer and sends `POST /bookings` with an idempotency key.
+1. Client selects an offer and sends `POST /bookings` with an idempotency key; the server binds the key to a canonical request hash before any external call.
 2. Booking service loads the offer snapshot and validates ownership/expiry.
-3. Supplier connector reprices/revalidates inventory.
+3. Supplier connector reprices/revalidates inventory. On `PRICE_CHANGED`, never auto-accept: return the new quote (`quote_id`, total, `expires_at`) and require explicit customer consent (the client resubmits with the new `quote_id`). A Product/Finance honor-or-reprice policy decides when a change within tolerance is absorbed instead.
 4. Create supplier hold/reservation if supported.
 5. Authorize payment.
 6. Confirm with supplier and persist the local booking state.
 7. Publish through an outbox.
 8. Reconcile `UNKNOWN` supplier/payment outcomes asynchronously.
 
-Exact ordering depends on supplier capabilities and financial policy. State the trade-off:
+Exact ordering depends on supplier capabilities (the capability manifest in Part B) and financial policy. State the trade-off:
 
 - Payment first risks refund/void if supplier confirmation fails.
 - Supplier first risks an unpaid reservation or hold expiry.
@@ -680,16 +731,17 @@ Exact ordering depends on supplier capabilities and financial policy. State the 
 
 Prevent duplicate booking through:
 
-- Client idempotency key scoped to customer/operation.
+- Client idempotency key scoped to customer/operation and bound to a canonical request hash. Missing key: `400 IDEMPOTENCY_KEY_MISSING`; same key with a different payload: `422 IDEMPOTENCY_KEY_REUSED`; original still running: `409 REQUEST_IN_PROGRESS` with `Retry-After`; same key and payload after completion: replay the stored response. These codes align with `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard).
 - Stable downstream idempotency key reused on retry.
 - Unique local constraint on `(customer_id, idempotency_key)`.
 - Durable booking state machine; no blind retry after an unknown downstream outcome.
+- Domain conflicts use separate problem+json codes, such as `409 OFFER_STALE`, `409 INVALID_STATE_TRANSITION`, and `422 NO_VALID_PRICE`; clients branch on `code`, not on the HTTP status alone.
 
 ## HTTP corrections
 
 ```http
-POST /v1/searches                 # complex/asynchronous search
-GET  /v1/searches/{id}            # snapshot/final result
+POST /v1/searches                 # asynchronous search: 202 + search_id (Part B, section 6)
+GET  /v1/searches/{id}            # partial or final results + completeness metadata
 GET  /v1/searches/{id}/events     # SSE incremental result stream
 POST /v1/bookings                 # create booking, Idempotency-Key required
 GET  /v1/bookings/{id}
@@ -718,6 +770,7 @@ The architecture is the same supplier platform with a different key and freshnes
 
 - Fan-out of 100+ on every user read is too expensive and slow.
 - Prefer scheduled/bulk ingestion, supplier feeds/webhooks, and demand-aware refresh.
+- Prefer official APIs/feeds; crawl only where none exists, and then obey robots.txt (RFC 9309) and the terms of service; apply per-host politeness and rate limits; send an identifiable User-Agent; use conditional GET (`ETag`/`If-None-Match`, `Last-Modified`/`If-Modified-Since`); get legal review first.
 - Product identity matching is a hard problem: UPC/GTIN/ISBN when available; otherwise normalized brand/model/variant with confidence scoring.
 - Separate immutable raw supplier payload from normalized product/offer projection.
 - One-hour expiry should be expressed as `observed_at`/`fresh_until`, not hidden inside a cache.
@@ -768,7 +821,17 @@ For owned inventory:
 - Availability for a multi-night stay is the minimum available quantity over all nights.
 - Atomic reservation must decrement every night or none. In a relational database, lock/update all required rows in stable date order within one transaction.
 - Colocate a property's required stay-date rows on the same property/property-group shard; use date only as a local partitioning dimension so one stay does not require a distributed transaction.
-- Use an expiring hold and release job.
+- Use an expiring hold and a guarded release job, so a release can never undo a confirmation:
+
+  ```sql
+  UPDATE holds
+  SET status = 'RELEASED'
+  WHERE hold_id = ?
+    AND status = 'HELD'
+    AND expires_at < now()
+  ```
+
+  Confirmation is the mirror conditional update and requires `status='HELD' AND expires_at > now()`; whichever commits first wins, and the other updates zero rows. The release returns the per-night units in the same transaction, and supplier-side releases are idempotent by `hold_id`. If payment follows, move the hold to `PAYMENT_PENDING` before the provider call so the release job skips it (as in `07-round3-booking-and-flash-sales.md`).
 - Partition by property or property group; a hot property can receive dedicated placement.
 
 See `07-round3-booking-and-flash-sales.md` for the full availability/booking deep dive.
@@ -786,6 +849,8 @@ An interviewer may reward a safe sequence more than a perfect final diagram.
 5. **Canary:** migrate one internal/test supplier, then low-risk suppliers.
 6. **Scale:** add cache only for measured hot queries; partition history; add shards only at defined thresholds.
 7. **Retire coupling:** remove external access to the internal API/schema after all clients migrate.
+
+**Decision rights:** Partner/Supplier management owns contracts and quotas; Product owns UX, freshness disclosure, and honor-or-reprice (with Finance); Legal/Compliance owns regulatory text, consent, and crawler review; the owning engineering team owns SLOs, on-call, and the canary and rollback gates.
 
 This demonstrates Staff-level judgment: fix the largest risk now, avoid a big bang, and preserve rollback.
 

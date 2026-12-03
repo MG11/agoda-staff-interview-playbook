@@ -13,6 +13,7 @@
 ## 2. Functional requirements
 
 - Combine internal and provider hotel offers.
+- Ingest pushed ARI (availability, rates, inventory) and restrictions (stop-sell, `MinLOS`/`MaxLOS`, `CTA`/`CTD`) from channel managers/PMS.
 - Normalize property, room type, occupancy, meal, cancellation, tax/fee, and currency.
 - Search date range/guests/filters.
 - Deduplicate comparable offers while preserving provenance.
@@ -52,6 +53,16 @@ Owned `inventory_day`:
  sellable_capacity, held, sold, version)
 ```
 
+Rates and restrictions per rate plan and date:
+
+```text
+rate_day(property_id, room_type_id, rate_plan_id, stay_date, occupancy,
+         amount_minor, currency, stop_sell, min_los, max_los, cta, ctd,
+         source_ts, version)
+```
+
+A stay from check-in `d` for `N` nights is sellable only if every night `d … d+N−1` has `stop_sell = false` and enough remaining capacity, `cta = false` on `d`, `ctd = false` on check-out `d+N`, and `min_los ≤ N ≤ max_los`, read on the arrival date (arrival-based) or as the strictest value across the nights (stay-through), per partner semantics.
+
 ## 6. API
 
 ```http
@@ -75,6 +86,8 @@ Search response exposes provider, terms, total price, and observed age. Booking 
 
 ```mermaid
 flowchart LR
+    CM["Channel Managers / PMS (ARI push)"] --> ARI["ARI Ingest (OpenTravel)"]
+    ARI --> Internal
     Internal[(Internal Inventory)] --> Normalize
     Providers[External Providers] --> Connectors
     Connectors --> Normalize[Normalize / Property Match]
@@ -94,6 +107,10 @@ flowchart LR
 - Search index serves range/guest/filter queries.
 - Owned inventory service enforces capacity.
 - Provider adapters revalidate and reconcile external bookings.
+- ARI ingest: channel managers/PMS push OpenTravel `OTA_HotelAvailNotifRQ` (availability counts, stop-sell, `MinLOS`/`MaxLOS`, `CTA`/`CTD`) and `OTA_HotelRateAmountNotifRQ` (rates per room, rate plan, date range, and occupancy); field usage varies by partner (some send counts in `OTA_HotelInvCountNotifRQ`), so confirm it in certification. Acknowledge only after a durable write; apply idempotently per `(property, room, rate plan, date)` by source timestamp/version so an older message never overwrites a newer one; a periodic full sync repairs lost messages.
+- Stop-sell or restriction changes invalidate affected search keys at once; booking still revalidates every night.
+- Rate parity monitor compares the same comparable offer (room, rate plan, occupancy, meal, cancellation, total with taxes/fees) across channels and flags gaps to Partner management rather than auto-repricing; parity clauses are contract- and jurisdiction-specific, owned by Partner management with Legal.
+- Cancellation normalizer converts provider text/codes into ordered windows `{deadline_utc, penalty NONE|NIGHTS|PERCENT|AMOUNT, value}` computed from property-local time (DST-aware), classifies `NON_REFUNDABLE | FREE_UNTIL | PARTIAL` for filters and dedup, keeps the raw text, and snapshots the policy onto the booking after revalidation.
 
 ## 10. Booking flow
 
@@ -111,7 +128,7 @@ sequenceDiagram
     B-->>C: Confirmed or Processing
 ```
 
-For owned inventory, lock all stay-date rows in ascending order and increment held all-or-none.
+For owned inventory, lock all stay-date rows in ascending order, re-check stop-sell/`MinLOS`/`CTA`/`CTD` in the same transaction, and increment held all-or-none.
 
 ## 11. Scaling and partitioning
 
@@ -124,7 +141,7 @@ For owned inventory, lock all stay-date rows in ascending order and increment he
 ## 12. Cache and queues
 
 - Cache normalized search snapshots with fixed freshness metadata.
-- Event-driven/internal inventory updates invalidate/version keys.
+- Event-driven ARI/internal inventory updates, including stop-sell and restriction changes, invalidate/version affected keys.
 - Queue provider ingestion and long refresh.
 - Search cache never guarantees bookability; booking revalidates.
 
@@ -135,6 +152,7 @@ For owned inventory, lock all stay-date rows in ascending order and increment he
 - Cache shows room but booking fails: explicit sold-out/reprice.
 - Payment succeeds/provider unknown: processing, status lookup, refund if absent.
 - Owned hold expiry: fenced release and idempotent workflow.
+- Out-of-order or lost ARI: per-key source timestamp/version rejects stale updates; gap alerts plus periodic full sync repair drift; booking revalidation is the safety net.
 
 ## 14. Consistency/availability
 
@@ -142,6 +160,7 @@ For owned inventory, lock all stay-date rows in ascending order and increment he
 - Owned inventory uses strong local transactions.
 - External provider inventory remains supplier-authoritative.
 - Do not sum capacities across channels unless proven independent; they may expose the same pool.
+- RPO/RTO: bookings, holds, and owned inventory need RPO ≈ 0 (synchronous/quorum replication) and RTO in minutes; ARI is replicated durably too (a lost stop-sell can oversell) and repaired by partner full sync; search index and caches are rebuildable (RTO = warm-up).
 
 ## 15. Trade-offs
 
@@ -153,13 +172,17 @@ sellable_capacity = physical_capacity + approved_overbooking_buffer
 
 ## Testing/metrics
 
-Multi-night all-or-none races, hold expiry/payment race, provider timeout, property match errors, stale cache, overbooking invariant, partition hot spot, and reconciliation. Measure search p99, freshness/coverage, provider error, booking reprice/sold-out, owned inventory conflicts, unknown booking age, and oversell/divergence.
+Multi-night all-or-none races, hold expiry/payment race, provider timeout, property match errors, stale cache, overbooking invariant, partition hot spot, out-of-order ARI, stop-sell propagation, `MinLOS`/`CTA`/`CTD` boundaries, cancellation deadlines across DST, and reconciliation. Measure search p99, freshness/coverage, ARI apply lag, parity gaps, provider error, booking reprice/sold-out, owned inventory conflicts, unknown booking age, and oversell/divergence.
+
+**Migration/rollback:** move a partner from pull to ARI push by dual-running both, comparing pushed state with pulled availability, cutting over per partner behind a flag, and keeping pull as the rollback path.
 
 ## Follow-ups
 
-**Availability for five nights?** Minimum remaining capacity across every stay night.  
+**Availability for five nights?** Every night open (no stop-sell) with capacity, taking the minimum remaining across nights; `CTA` clear on check-in, `CTD` clear on check-out, and five nights within `MinLOS`/`MaxLOS`.\
 **Can capacities be summed?** Only independent pools; otherwise preserve offers/provenance.  
 **How avoid distributed transaction across dates?** Colocate property horizon rows.
+
+**Interviewer checkpoint:** After clarifying inventory ownership, pause: "Do hotels push ARI to us through channel managers with allotments we must enforce, or do we pull free-sale availability from providers? That decides whether we own capacity and restrictions or only cache them."
 
 ## Spoken close
 

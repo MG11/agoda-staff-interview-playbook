@@ -162,6 +162,10 @@ Classify each path separately:
 
 State behavior during partitions.
 
+- CRDTs fit only mergeable types (counters, sets); they cannot enforce a no-oversell invariant: a counter CRDT cannot keep stock ≥ 0 without coordination, and two regions can each sell the last seat.
+- Homing each record to one write region avoids conflicts but adds cross-region write latency (tens to hundreds of ms) for remote users; home-region failover must fence the old home (epoch/lease) before promoting another, and loses up to the replication lag unless replication is synchronous.
+- RPO/RTO by data class: bookings, payments, ledger RPO ≈ 0 via synchronous/quorum replication, RTO in minutes; search/offer caches rebuildable (no RPO), RTO = warm-up.
+
 ## 15. Recommendation/trade-offs
 
 Conclude in this order:
@@ -174,6 +178,19 @@ Conclude in this order:
 
 Do not automatically choose microservices/event-driven design. A modular monolith with one transactional database is often superior at modest scale; extract only where ownership, deployment, scaling, or failure isolation requires it.
 
+## Worked example (illustrative)
+
+The reported diagrams were not disclosed; this hypothetical instantiation shows the method. Booking confirmation with an external supplier at §4's 231 write TPS peak, supplier call ≈ 2 s on average, local transaction ≈ 10 ms (illustrative assumptions):
+
+| | A: request holds a DB connection across the supplier call | B: `PENDING` + outbox + bounded supplier adapter |
+|---|---|---|
+| DB connections in use (Little's Law) | 231/s × 2 s ≈ 462, beyond a typical pool | 231/s × ~10 ms ≈ 2–3 |
+| Timeout, then client retry | No durable record of the attempt, so a retry can book the supplier twice (double-booking) | The `PENDING` row stores the supplier idempotency key, so every retry reuses it; a timeout becomes `UNKNOWN` → reconciliation |
+| Supplier slowdown | Pool exhaustion fails unrelated endpoints | Queue age grows; the adapter's concurrency cap protects supplier and DB |
+| Cost | Simplest; answer in one response | Relay, reconciliation, and status polling/notification to own |
+
+Recommend B inside the existing service and database (an outbox table, not a new service). Roll out behind a per-market flag with a canary, with no shadow writes to real suppliers; roll back by disabling the flag while the relay drains the outbox idempotently.
+
 ## Testing/metrics
 
 Test the invariant, duplicate/reorder, timeout ambiguity, overload, queue/cache loss, shard/region failure, replay, and migration parity. Measure saturation, error budget, latency decomposition, dependency error/timeout, queue age, hot-key skew, reconciliation mismatch, and cost per business operation.
@@ -182,7 +199,9 @@ Test the invariant, duplicate/reorder, timeout ambiguity, overload, queue/cache 
 
 **How do you compare objectively?** Same quantified workload, failure matrix, and weighted requirements.  
 **Biggest red flag?** An invariant with no single enforcement point or unrecoverable side effect.  
-**How migrate?** Strangler path, shadow reads/writes only where safe, backfill with watermark, compare, cut over, rollback.
+**How migrate?** Strangler path, shadow reads/writes only where safe (never shadow writes to real suppliers), backfill from a snapshot plus its commit-ordered CDC position (never an insert-time sequence), compare, cut over, rollback.
+
+**Interviewer checkpoint:** After restating each design's invariant and tracing one failure, pause: "Should correctness under timeout and retry outrank latency and cost when I rank these designs, and is either design's database or supplier integration fixed?"
 
 ## Spoken close
 

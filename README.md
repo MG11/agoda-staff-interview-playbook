@@ -1,6 +1,6 @@
 # Agoda Staff Backend Interview Playbook
 
-Last updated: 2026-11-29
+Last updated: 2026-12-03
 
 This folder is a single preparation resource for the two design-heavy rounds commonly reported for Agoda Staff/Lead backend roles:
 
@@ -28,7 +28,7 @@ Public candidate reports are anecdotal and the loop can change by team, location
 | `10-production-testing-observability.md` | Unit through chaos testing, launch plans, SLOs, dashboards, alerts, and incident drills |
 | `11-mock-interviews-and-follow-ups.md` | Timed mock prompts, interviewer follow-ups, and strong answer outlines |
 | `12-last-minute-cheat-sheet.md` | Final-day memory aid and common failure modes |
-| `13-three-pass-review-and-coverage.md` | Three independent review passes and explicit 24/24 question-to-solution verification |
+| `13-three-pass-review-and-coverage.md` | Three independent review passes, the December 3, 2026 correctness and Staff-depth review (E1–E15), and explicit 24/24 question-to-solution verification |
 | `14-browser-source-audit.md` | Browser-verified findings from all 19 unique supplied source URLs, including corrected round placement and attribution caveats |
 | `individual-solutions/` | One standalone 15-step Staff-level answer for each of the 24 supplied Round 2/3 prompts |
 | `sources.md` | Source index with access and confidence caveats |

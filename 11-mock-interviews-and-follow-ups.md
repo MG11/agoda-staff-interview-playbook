@@ -54,15 +54,17 @@ State:
 
 1. Replace `POST /getBookings` with tenant-derived `GET /v1/bookings` or `GET /v1/booking-changes`.
 2. OAuth client credentials plus mTLS, scopes, supplier derived from token.
-3. Keyset cursor/checkpoint, bounded ranges, explicit tombstones and freshness.
+3. Keyset cursor for snapshot reads; the change feed pages by commit-ordered `feed_seq` with a closed `watermark_feed_seq`; bounded ranges, explicit tombstones and freshness.
 4. Immediate mitigation: external stateless API reads monitored replica.
 5. Target: outbox/CDC -> change log -> supplier-safe projection/read store.
-6. Index `(supplier_id, updated_at, booking_id)` and check-in variant.
-7. Per-supplier/global token bucket and query cost/range limits.
+6. Index `(supplier_id, updated_at, booking_id)` and check-in variant for snapshot reads; `UNIQUE(supplier_id, feed_seq)` for the change feed.
+7. Per-supplier and global token buckets only for per-second smoothing, a per-supplier concurrency cap, and query cost/range limits. A contractual daily quota is an atomic counter per `(supplier_id, billing_day)` (contract timezone, reserve → commit/release, leased chunks), not a token bucket, which can admit `B + r·T` calls per window.
 8. Cache only measured common reads/config; tenant-safe keys; TTL/jitter/single-flight.
 9. Multi-AZ, replica-lag policy, no sharding until data/skew/recovery thresholds.
 10. Unit/component/contract/E2E/load/resilience/security plus shadow/canary/reconciliation.
 11. Code review in severity order: tenant key, exception-as-empty, timeout, TTL units, DI, strategy registry.
+
+**Interviewer checkpoint:** After the API contract, pause: "Is at-least-once delivery with `(booking_id, version)` dedupe acceptable to suppliers, or do any need snapshot exports?"
 
 ## Follow-ups
 
@@ -80,7 +82,7 @@ Offset scans become expensive and insert/delete/update causes skip/duplication. 
 
 ### How do you avoid missing an update while paging?
 
-Prefer an immutable ordered change log with checkpoint. Alternatively fix an upper watermark and document overlap/dedup by booking version. Tombstones are explicit.
+Page by `feed_seq`, a contiguous per-supplier sequence that a single serial projector assigns in CDC commit order—never by an insert-time sequence: if A gets 101 and B gets 102 but B commits first, a reader that checkpoints 102 never sees 101. `watermark_feed_seq` is a closed watermark (nothing at or below it can appear later). Delivery is at-least-once; clients dedupe by `(booking_id, version)`. Tombstones are explicit.
 
 ### Read replica or CDC?
 
@@ -110,6 +112,8 @@ When measured storage/IO/recovery/noisy-neighbor or residency limits exceed one 
 8. Preserve raw provenance and normalized comparable products.
 9. Booking always revalidates.
 10. Test expiry boundaries, stampede, partial failure, cache loss, and connector contracts.
+
+**Interviewer checkpoint:** After the cache key and freshness policy, pause: "When vendors fail, may we serve labeled stale results within the hour, or is strict freshness required?"
 
 ## Follow-ups
 
@@ -151,6 +155,8 @@ supplier responses -> normalize -> result log -> aggregator -> session/event log
 4. User deadline versus one-hour background task lifetime.
 5. Persist-before-ack and idempotent replay after pod failure.
 6. Cache rebuild from durable result/session events.
+
+**Interviewer checkpoint:** After the whiteboard, pause: "Should I deep-dive durable late results and SSE resume, or supplier planning and cost first?"
 
 ## Follow-ups
 
@@ -195,9 +201,11 @@ Only if the requirement insists. Otherwise a planner selects by coverage, latenc
 5. General admission: atomic count; allocation buckets only when one row is hot.
 6. Expiring hold; never lock DB during payment.
 7. Durable order/payment saga and idempotency.
-8. Payment timeout -> unknown, webhook/status/reconciliation.
+8. Confirm only after capture succeeds (or use an immediate sale). Capture unknown -> seat stays `PAYMENT_UNKNOWN`, hold extended, webhook/status/reconciliation; capture failed -> void the authorization and release the seat.
 9. Event home region plus fencing; partition by event/section.
 10. Tests prove exactly one winner and capacity invariant under race/failover.
+
+**Interviewer checkpoint:** After the hold flow, pause: "Should I deep-dive the assigned-seat race or the hot general-admission counter next?"
 
 ## Follow-ups
 
@@ -215,7 +223,7 @@ First meter demand so the counter sees bounded attempts. If still hot, allocate 
 
 ### What if payment succeeds after hold expiry?
 
-Use a `PAYMENT_PENDING` transition/grace before the call. If still ambiguous, reconcile: confirm if inventory remains owned, otherwise void/refund and surface processing status.
+Use a `PAYMENT_PENDING` transition before the call, with a `payment_deadline_at` and a scanner. If still ambiguous, reconcile: confirm if inventory remains owned, otherwise void/refund and surface processing status.
 
 ---
 
@@ -227,9 +235,9 @@ Use a `PAYMENT_PENDING` transition/grace before the call. If still ambiguous, re
 
 ## Strong answer outline
 
-1. Clarify authorize/capture, merchant-of-record, methods, PCI, currencies.
-2. Payment state machine includes unknown.
-3. `POST /payments` plus per-operation idempotency.
+1. Clarify authorize/capture policy and its owner, merchant-of-record, methods, PCI, currencies.
+2. Payment state: monotonic money states (`INITIATED → AUTHORIZED → CAPTURED → PARTIALLY_REFUNDED → REFUNDED`), separate operation attempts whose `UNKNOWN` goes to reconciliation, and an orthogonal review hold.
+3. `POST /payments` with an `Idempotency-Key` bound to a canonical request hash: `400 IDEMPOTENCY_KEY_MISSING`, `422 IDEMPOTENCY_KEY_REUSED`, `409 REQUEST_IN_PROGRESS` (+ `Retry-After`); a completed retry replays the stored response; per-operation provider keys.
 4. Durable attempt before provider call; stable downstream key.
 5. PSP adapter/router with explicit failover constraints.
 6. Payment DB plus immutable double-entry ledger plus outbox.
@@ -237,6 +245,8 @@ Use a `PAYMENT_PENDING` transition/grace before the call. If still ambiguous, re
 8. Operational, transaction, and settlement reconciliation.
 9. One customer charge plus internal ledger splits and async payouts where possible.
 10. Security/tokenization, multi-AZ/home partition, dashboards for unknown/reconciliation.
+
+**Interviewer checkpoint:** After the state machine, pause: "Are we merchant of record, and is capture immediate or delayed until fulfillment?"
 
 ## Follow-ups
 
@@ -346,7 +356,7 @@ Payment/attempt state, idempotent API/downstream keys, adapter/router, unknown o
 
 ### Payment system with daily batches at 10k TPS
 
-Partitioned real-time approval/hold, explicit unknowns, cutoff high watermarks, deterministic immutable batch chunks/manifests/checksums, idempotent submission, acknowledgments, and line-level reconciliation.
+Partitioned real-time approval/hold, explicit unknowns, cutoff high watermarks on a commit-ordered source (CDC position or `read_committed` Kafka offsets, never an insert-time sequence), deterministic immutable batch chunks/manifests/checksums, idempotent submission, acknowledgments, and line-level reconciliation.
 
 ### Compare architectures
 
@@ -358,7 +368,7 @@ Same ticket design, with extra emphasis on waiting-room fairness, hot-event part
 
 ### Distributed key-value store
 
-Clarify consistency. For AP: consistent hash/vnodes, RF=3, tunable quorum, versions/conflicts, WAL/LSM, hints/read repair/Merkle, tombstones, hot keys, and CAP. For strict CAS: Raft groups.
+Clarify consistency. For AP: consistent hash/vnodes, RF=3, tunable quorum (not automatically linearizable), causal context/vector clocks/siblings, WAL/LSM, hints/read repair/Merkle, tombstones, hot keys, and CAP. For strict CAS: Raft groups.
 
 ### Movie-seat booking
 

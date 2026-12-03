@@ -42,10 +42,17 @@ Use tiered storage and aggregates; do not keep every point in an OLTP database f
 ```text
 canonical_product, product_variant, vendor_listing,
 price_observation, current_offer, price_aggregate,
-price_alert, alert_delivery
+alert, alert_deliveries
 ```
 
 Store source amount/currency and normalized comparable total separately.
+
+```text
+alert(alert_id, user_id, product_id, threshold_minor, currency,
+      state ARMED|TRIGGERED, trigger_version)
+alert_deliveries(alert_id, trigger_version, price_minor, status)
+  UNIQUE(alert_id, trigger_version)   -- outbox; delivery dedupe key
+```
 
 ## 6. API
 
@@ -66,6 +73,7 @@ Response includes terms, availability, observed age, source, and normalization/F
 - Object storage/columnar files for long history.
 - Search index for discovery only.
 - Index current offers by `(product_id, variant_key, normalized_total)`.
+- Alert-match index over ARMED alerts only: `(product_id, currency, threshold_minor)` (B-tree or per-product sorted set). A new best comparable price `p` (per currency) range-scans `threshold_minor >= p`, returning exactly the alerts it newly satisfies in O(log n + k). Triggering moves the entry to a mirror index keyed by re-arm level (threshold plus hysteresis), which a price rise range-scans (`rearm_level <= p`) to re-arm (`TRIGGERED→ARMED`).
 - Partition history by date plus listing/product hash.
 
 ## 8. Architecture
@@ -87,11 +95,12 @@ flowchart LR
 
 ## 9. Components
 
-- Scheduler refreshes by volatility/popularity/expiry.
+- Scheduler priority grows with ARMED-alert count (more when a threshold is near the current price), observed volatility, and staleness versus refresh SLA, capped by per-host politeness and vendor quota.
 - Entity resolver matches GTIN/UPC or normalized attributes with confidence.
 - Current projector ignores older late events.
-- Alert evaluator detects a threshold crossing, not merely “still below.”
-- Notification service deduplicates and retries.
+- Alert evaluator fires on a crossing, not merely “still below”: it range-scans the alert-match index, then in one transaction CASes `ARMED→TRIGGERED` (incrementing `trigger_version`) and inserts an `alert_deliveries` outbox row. Re-arm only after hysteresis (price rises 2–5% above the threshold) or a cooldown, so oscillating prices do not spam.
+- Notification service dedupes on `(alert_id, trigger_version)` and retries.
+- Fetch policy: prefer official APIs/affiliate feeds; for pages, obey robots.txt (RFC 9309) and each vendor's terms of service (legal review), with per-host politeness/rate limits, an identifiable User-Agent, and conditional GET (`ETag`/`If-None-Match`, `Last-Modified`/`If-Modified-Since`).
 
 ## 10. Observation and alert flow
 
@@ -105,8 +114,9 @@ sequenceDiagram
     V->>N: Raw listing response
     N->>C: Versioned observation
     N->>A: New current observation
-    A->>A: Compare active thresholds/cooldown
-    A->>Q: Unique qualifying alert event
+    A->>A: Range-scan ARMED thresholds at or above price
+    A->>A: Same txn CAS ARMED to TRIGGERED + outbox row
+    A->>Q: Relay outbox, dedupe on (alert_id, trigger_version)
 ```
 
 ## 11. Scaling and partitioning
@@ -115,6 +125,7 @@ sequenceDiagram
 - Partition history by time and hash.
 - Keep current offer keyed by canonical product/variant/vendor.
 - Large products/categories may receive dedicated partitions.
+- Hot product (e.g., 1M ARMED alerts): after a confirmation refetch, page the range scan into ~1,000-alert batches on a queue; each batch is one asynchronous CAS + outbox transaction, and delivery is rate-limited per channel/provider and per user.
 - Precompute hourly/daily min/max/median/last for chart reads.
 
 ## 12. Caching and queues
@@ -135,9 +146,10 @@ sequenceDiagram
 ## 14. Consistency and availability
 
 - Current view is eventually consistent and age-labeled.
-- Alert state/delivery identity is strongly consistent enough to prevent duplicates.
+- Alert state is strongly consistent: the `ARMED→TRIGGERED` CAS plus `UNIQUE(alert_id, trigger_version)` make triggering and delivery idempotent.
 - History favors availability; corrections append rather than rewrite audit silently.
 - FX uses pinned version/policy.
+- RPO/RTO: alerts and the delivery outbox need RPO ≈ 0 (synchronous/quorum replication) and RTO in minutes; current offers, aggregates, and caches are rebuildable from the observation stream and raw payloads.
 
 ## 15. Trade-offs
 
@@ -145,13 +157,15 @@ Frequent polling improves freshness but raises vendor cost/rate-limit risk. Adap
 
 ## Testing/metrics
 
-Test duplicate/late observations, variant mismatches, vendor outage, FX failure, threshold crossing, cooldown, notification retry, and history rebuild. Measure freshness/coverage, fetch cost/error/throttle, entity confidence, current/history divergence, alert false-positive rate, and delivery latency.
+Test duplicate/late observations, variant mismatches, vendor outage, FX failure, threshold crossing, hysteresis/cooldown re-arm under oscillating prices, hot-product fan-out, robots.txt disallow, notification retry, and history rebuild. Measure freshness/coverage, fetch cost/error/throttle, entity confidence, current/history divergence, alert false-positive rate, and delivery latency.
 
 ## Follow-ups
 
 **How deduplicate observations?** Vendor source ID or hash of listing/version/time bucket.  
 **What is a comparable price?** Same variant/terms with normalized tax/shipping/fees and currency.  
-**How avoid noisy alerts?** Threshold crossing, meaningful delta, cooldown, availability confirmation.
+**How avoid noisy alerts?** One `ARMED→TRIGGERED` transition per crossing, re-arm only after hysteresis (2–5% above threshold) or cooldown, meaningful delta, availability confirmation.
+
+**Interviewer checkpoint:** After the alert model, pause: "Should an alert fire once per threshold crossing and re-arm only after the price recovers 2–5% above it, or notify on every new low?"
 
 ## Spoken close
 

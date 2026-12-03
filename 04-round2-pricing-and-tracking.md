@@ -87,14 +87,16 @@ Why `POST`:
 - A durable quote resource is created.
 - Partner context may be inappropriate in a URL/cache log.
 
-The idempotency key prevents duplicate quote records and gives stable behavior across retries. Bind it to caller plus request hash; reject conflicting reuse.
+The idempotency key prevents duplicate quote records and gives stable behavior across retries. Bind it to caller plus a canonical request hash (normalized body) before any offer/tax/FX call; reject conflicting reuse. A same-key, same-payload retry after completion replays the stored original response.
 
-Errors:
+Errors are problem+json with `type` and `code`; clients branch on `code`, never on the HTTP status alone. Idempotency codes follow `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard):
 
-- `400`: invalid itinerary/context/currency.
+- `400`: invalid itinerary/context/currency; `400 IDEMPOTENCY_KEY_MISSING` when the required key is absent.
 - `401/403`: invalid partner or scope.
-- `409`: idempotency key reused with different input or stale offer.
-- `422`: valid request but no applicable/valid price.
+- `409 REQUEST_IN_PROGRESS` (+ `Retry-After`): the original request with this key is still running.
+- `409 OFFER_STALE`: domain error; the referenced offer changed or expired, so re-search or reprice.
+- `422 IDEMPOTENCY_KEY_REUSED`: same key, different canonical request hash.
+- `422 NO_VALID_PRICE`: domain error; valid request but no applicable/valid price.
 - `429`: contractual quota exceeded.
 - `503`: pricing dependencies unavailable; retry policy declared.
 
@@ -135,12 +137,21 @@ Use a deterministic order:
 4. Normalize currency/units and tax jurisdiction.
 5. Evaluate eligible rules.
 6. Resolve conflicts/stacking.
-7. Apply minimum margin, maximum markup/discount, and legal guardrails.
+7. Apply minimum margin, maximum markup/discount, and legal guardrails (below).
 8. Calculate taxes/fees in the documented order.
 9. Round once at defined boundaries using currency-specific rules.
 10. Persist immutable quote and explanation.
 
 Do not perform remote calls inside individual rule evaluation. Fetch required facts once with deadlines or include them in a signed context token.
+
+### Legal guardrails (regulatory summary, not legal advice)
+
+- **Air, US:** 14 CFR 399.84 (US DOT) — the advertised fare is the entire price, including mandatory taxes and fees; optional services are opt-in. The DOT final rule of July 2, 2026 (91 FR 40368) restored the 2011 ancillary-fee standards after the Fifth Circuit vacated the 2024 rule.
+- **Air, EU:** Regulation (EC) 1008/2008 Article 23 — the final price includes all unavoidable, foreseeable taxes, charges, and fees; optional supplements are opt-in.
+- **Lodging, US:** FTC Rule on Unfair or Deceptive Fees, 16 CFR Part 464 (published January 10, 2025, 90 FR 2066; effective May 12, 2025) — short-term lodging and live-event tickets display the total price including all mandatory fees, such as resort fees.
+- **Personalized prices, EU:** Directive (EU) 2019/2161 (Omnibus) inserted CRD Article 6(1)(ea) — disclose when a price is personalized through automated decision-making; demand-based dynamic pricing without personalization is not covered. CRD Article 3(3)(k) excludes passenger transport services from Article 6, so the duty reaches in-scope services such as hotel stays, not flight-only contracts.
+- **Reduction announcements, EU:** the PID Article 6a prior-price rule (lowest price in the prior 30 days) applies to goods, not services (Commission Notice 2021/C 526/02, snippet-only); misleading reference prices for hotel/flight services fall under the UCPD.
+- **Implementation:** tag each breakdown line `mandatory` or `optional`; `total` includes every mandatory line, so a partner can display a compliant all-in price. Set `personalized: true` on the quote when a personalization rule fired; it drives the disclosure. Legal/Compliance owns the per-market rule table and disclosure text.
 
 ## 5. Fairness and consistency
 
@@ -151,7 +162,7 @@ Technical controls:
 - Explicit, reviewed attributes allowed in pricing.
 - Deterministic rules and versioned inputs.
 - Partner-specific contract terms modeled openly, not hidden in code branches.
-- Protected attributes excluded unless legally required and approved.
+- Protected attributes and their proxies excluded unless legally required and approved; the distribution analysis below tests for proxy effects.
 - Explainability: rule IDs and adjustment breakdown.
 - Offline distribution analysis by market/channel/segment.
 - Guardrails on price movement and margin.
@@ -164,6 +175,9 @@ Consistency choices:
 - A quote pins rule, offer, FX, and tax versions.
 - Reads of control-plane configuration may be eventually consistent, but a single quote must use one coherent snapshot.
 - Multi-region rule rollout uses immutable version IDs; requests select only versions marked active for that region.
+- Booking revalidation that finds a different price returns `PRICE_CHANGED` with a new quote (`quote_id`, total, `valid_until`). Never auto-accept: the customer explicitly consents by resubmitting with the new `quote_id`, unless the honor-or-reprice policy (Product with Finance) absorbs a within-tolerance change.
+
+**Decision rights:** Product owns pricing UX, disclosure, and honor-or-reprice (with Finance); Finance owns reconciliation and accounting sign-off; Legal/Compliance owns regulatory text and consent; Partner/Supplier management owns contracts and quotas; the owning engineering team owns SLOs and on-call.
 
 ## 6. Scale and availability
 
@@ -181,6 +195,8 @@ Design:
 - Partition quote records by stable hash of `quote_id` or account/time.
 - Multi-AZ relational or strongly consistent KV store for quote idempotency and immutable records.
 - Regional serving where regulations allow.
+- Regional idempotency ownership: each `(partner_id, idempotency_key)` belongs to the partner's home region (or one global strongly consistent store). A retry that lands in another region is forwarded to the owner, or rejected with a retryable `503` if the owner is unreachable; it is never executed twice.
+- RPO/RTO by data class: idempotency records and quotes (bookings reference them) need RPO ≈ 0 via synchronous/quorum replication and RTO in minutes; compiled rules and offer/FX/tax caches are rebuildable from the registry and sources (no RPO), with RTO = warm-up.
 
 Graceful degradation must be product-approved:
 
@@ -303,9 +319,12 @@ Do not jump to opaque machine learning. A Staff answer should first provide a me
 
 Per supplier:
 
-- Token bucket for daily/second quotas.
+- Hard daily cap: atomic counter per `(supplier_id, billing_day)`, with `billing_day` computed in the supplier's contractual timezone. Reserve a unit before each call, commit once the request is sent (count it even if it times out; the supplier likely did), and release only if the call is dropped before sending.
+- Lease budget chunks from that counter to instances/regions so it is not a hot global key; the Quota + Cost Budget Service owns counters and leases. Unused leases expire or return to the pool; a crashed holder's lease counts as spent until reconciliation, so failures err toward underspending, never overspending. Shrink chunks as the day's remaining budget falls.
+- Reconcile daily against supplier-reported usage and alert on drift.
+- Token bucket only for per-second smoothing: it admits up to `B + r·T` calls over any window `T` and is not aligned to the billing day, so it cannot enforce a hard daily cap. Illustrative: a 1M/day cap smoothed at `r = 1M / 86,400 s ≈ 11.57/s` with burst `B = 5,000` admits up to 1,005,000 calls in one billing day.
 - Concurrency/bulkhead limit.
-- Reserved capacity for booking revalidation, which is more valuable than speculative search.
+- Reserved capacity for booking revalidation, which is more valuable than speculative search; carve it out of the daily cap and the concurrency limit so search cannot consume it.
 - Deadline-aware queue; discard work whose result can no longer be used.
 - Cost ledger and alerts.
 
@@ -314,7 +333,9 @@ If quota is nearly exhausted:
 - Reduce low-value exploratory calls.
 - Serve cache with age/completeness metadata.
 - Preserve capacity for bookings/high-value markets.
-- Never accidentally exceed a contractual rate because several pods have independent local counters; use coordinated allocation or preallocated quota slices.
+- Never accidentally exceed a contractual cap because several pods keep independent local counters: pods spend only leased chunks of the shared daily counter, and the per-second rate is split across pods or enforced by a shared limiter.
+
+Migration: run the counter in shadow mode (count and compare with supplier-reported usage) before enforcing; rollback returns to conservative static per-pod slices.
 
 ## 6. Metrics
 
@@ -352,6 +373,7 @@ If quota is nearly exhausted:
   "priority": 200,
   "stacking_group": "partner_discount",
   "exclusive": true,
+  "currency": "USD",
   "conditions": {
     "all": [
       {"field": "market", "op": "IN", "value": ["TH", "SG"]},
@@ -366,6 +388,8 @@ If quota is nearly exhausted:
   }
 }
 ```
+
+Money fields (`basket_minor`, `max_discount_minor`) are integer minor units in the rule's `currency` using the ISO 4217 exponent (USD 2: `50000` = USD 500.00; `10000` = USD 100.00). The basket is compared after currency normalization at the quote's pinned FX version (Part A pipeline step 4); the validator rejects money fields in a rule that has no `currency`.
 
 Avoid arbitrary executable scripts from users. Use a constrained typed DSL:
 
@@ -390,6 +414,7 @@ Reject or warn on:
 - Impossible date ranges.
 - Circular dependencies.
 - Unsupported currency/unit.
+- Conditions on fields outside the reviewed allow-list (protected attributes or their proxies); personalization rules must set the quote's `personalized` flag for disclosure (Part A legal guardrails).
 - Discount that can violate floor/margin.
 - Broad rule unexpectedly covering most traffic.
 
@@ -473,7 +498,7 @@ Comparable total may include:
 - Membership requirement.
 - Variant, occupancy, fare/room terms.
 
-Store both raw components and a normalized comparison total. Never compare a nonrefundable room-only rate with a refundable breakfast-included rate as if identical.
+Store both raw components and a normalized comparison total. Never compare a nonrefundable room-only rate with a refundable breakfast-included rate as if identical. For US short-term lodging, the displayed total must include mandatory fees such as resort fees (FTC 16 CFR Part 464; Part A legal guardrails).
 
 ## 3. Architecture
 
@@ -487,7 +512,8 @@ flowchart LR
     Stream --> Current[(Current Offer Store)]
     Stream --> History[(Time-Series / Object Store)]
     Stream --> AlertEval[Alert Evaluator]
-    AlertEval --> Notify[(Notification Queue)]
+    AlertEval --> Alerts[("Alerts + alert_deliveries outbox")]
+    Alerts -. relay .-> Notify[(Notification Queue)]
     Notify --> Channels[Email / Push]
     API[Comparison API] --> Current
     API --> History
@@ -517,15 +543,19 @@ current_offer(
   latest_observation_at, normalized_total_minor, availability
 )
 
-price_alert(
+alert(
   alert_id, user_id, product_id, variant_key,
-  threshold_minor, currency, cooldown, status
+  threshold_minor, currency, status,
+  state ARMED|TRIGGERED, trigger_version, cooldown_until
 )
 
-alert_delivery(
-  alert_id, qualifying_observation_id, channel, status
+alert_deliveries(
+  alert_id, trigger_version, observation_id, channels, status,
+  PRIMARY KEY (alert_id, trigger_version)
 )
 ```
+
+`status` is the user's lifecycle (active/paused/deleted); `state` is the firing state machine. `alert_deliveries` is the outbox written in the same transaction as the `ARMED→TRIGGERED` CAS.
 
 ## 5. Ingestion and deduplication
 
@@ -549,7 +579,7 @@ Use:
 
 - A high-write time-series/wide-column store or partitioned analytical table for recent history.
 - Object storage in columnar format for long retention.
-- Relational/strong KV store for user alerts and current state.
+- Relational/strong KV store for user alerts and current state (alerts and consent records: RPO ≈ 0 via synchronous/quorum replication; current offers and chart aggregates are rebuildable from observations).
 - Search index for product discovery, not authoritative prices.
 
 Partition history by date and hash/listing or product. Index current offers by `(product_id, variant_key, normalized_total)`.
@@ -561,17 +591,31 @@ When a new current observation arrives:
 1. Find active alerts for the canonical product/variant.
 2. Convert using the alert's pinned or current FX policy.
 3. Verify comparable terms and availability.
-4. Detect threshold crossing, not merely “still below.”
-5. Create a unique delivery on `(alert_id, qualifying_observation_id)`.
-6. Send asynchronously with retry/DLQ.
+4. Detect threshold crossing, not merely “still below”: only an `ARMED` alert can fire.
+5. In one transaction, compare-and-set `ARMED→TRIGGERED` (incrementing `trigger_version`) and insert the `alert_deliveries` outbox row (SQL below).
+6. Send asynchronously with retry/DLQ; deliveries dedupe on `(alert_id, trigger_version)`, and each channel send uses `(alert_id, trigger_version, channel)` as its provider idempotency key.
+
+```sql
+UPDATE alert SET state = 'TRIGGERED', trigger_version = trigger_version + 1
+WHERE alert_id = :a AND state = 'ARMED' AND trigger_version = :v;  -- 0 rows: already fired; stop
+INSERT INTO alert_deliveries (alert_id, trigger_version, observation_id, channels, status)
+VALUES (:a, :v + 1, :obs, :channels, 'PENDING');                   -- same transaction
+```
 
 Noise controls:
 
-- Cooldown.
+- Re-arm (`TRIGGERED→ARMED`) only after hysteresis (price rises 2–5% above the threshold) or a cooldown, so an oscillating price does not spam.
 - Require a meaningful percentage/absolute drop.
 - Suppress an identical price.
 - Notify only after availability confirmation if false positives are costly.
 - Explain age, vendor, terms, and currency.
+
+Consent and opt-out (generic/supplemental, not legal advice; Legal/Compliance owns the text):
+
+- A user-created price alert is requested but promotional, so treat it conservatively as marketing: creating the alert is the opt-in for that product and channel; store the consent record (user, channel, time, wording version); include one-click unsubscribe/mute in every message; check the suppression list at send time. Cross-sell such as “similar deals” needs separate marketing consent.
+- Transactional messages (booking confirmation, payment receipt, schedule change) do not depend on marketing consent and must not carry promotions.
+
+Migration: when moving existing alerts to this model, initialize `state` from the current price (`TRIGGERED` if already at or below the threshold) so the cutover does not re-notify everyone.
 
 ## 8. Historical trends
 

@@ -41,7 +41,7 @@ Request traffic does not justify sharding. Data volume may: at 10 million bookin
 
 ```text
 booking_change(
-  supplier_id, sequence, booking_id, booking_version,
+  supplier_id, feed_seq, booking_id, booking_version,
   operation, changed_at, payload, source_event_id
 )
 
@@ -55,7 +55,9 @@ partner(
 )
 ```
 
-Core invariant: sequence is monotonic per supplier; a client may receive duplicates but cannot silently miss a committed change retained by the contract.
+Core invariant: `feed_seq` is contiguous and assigned in commit order per supplier. The cursor never passes an uncommitted change. Clients may receive duplicates, deduplicated by `booking_id` and `version`, but never miss a committed change within retention.
+
+Why not an insert-time sequence: it is assigned at insert, not commit. If A gets 101 and B gets 102 but B commits first, a reader returns 102 and the client checkpoints it; 101 then lands behind the cursor and is never delivered. So a single serial projector per supplier partition assigns `feed_seq` from CDC (commit order), with `UNIQUE(supplier_id, feed_seq)` also fencing a zombie projector after a rebalance.
 
 ## 6. API design
 
@@ -72,18 +74,22 @@ Response:
 {
   "data": [{"booking_id":"b1","version":8,"operation":"UPSERT"}],
   "next_cursor": "signed-opaque-token",
-  "upper_sequence": 918273,
+  "watermark_feed_seq": 918273,
   "projection_as_of": "2026-11-29T18:00:00Z"
 }
 ```
 
-Use `400`, `401`, `403`, `410` expired cursor, `429` with `Retry-After`, and `503` when the freshness contract cannot be met.
+`watermark_feed_seq` is a closed watermark: nothing at or below it can appear later.
+
+Use `400`, `401`, `403`, `410 Gone` for a cursor older than retention (resync from a snapshot, then replay from its `as_of_feed_seq`), `429` with `Retry-After`, and `503` only when the projection is unavailable or staler than the caller's `max_staleness`.
+
+**`503` versus `200` with `projection_as_of`:** a blanket `503` during lag turns a freshness problem into an outage for clients that tolerate older data. Return `200` with `projection_as_of`, accept an optional `max_staleness` parameter with a documented default (for example 5 minutes), and return `503` with `Retry-After` only beyond it. Feed lag delays changes but never reorders or loses them.
 
 ## 7. Database, schema, and indexes
 
 - Booking OLTP remains authoritative.
 - Dedicated relational serving store is sufficient at this QPS.
-- Primary key change log: `(supplier_id, sequence)`.
+- Primary key change log: `(supplier_id, feed_seq)`.
 - Unique deduplication: `(supplier_id, source_event_id)`.
 - Current-state index: `(supplier_id, updated_at, booking_id)`.
 - Check-in index: `(supplier_id, checkin_date, booking_id)` with an active-row predicate.
@@ -94,8 +100,8 @@ Use `400`, `401`, `403`, `410` expired cursor, `429` with `Retry-After`, and `50
 ```mermaid
 flowchart LR
     Internal[Booking Service] -->|booking + outbox transaction| DB[(Booking OLTP + Outbox)]
-    DB -. CDC .-> Log[(Booking Change Log)]
-    Log --> Projector[Supplier Projection Workers]
+    DB -. CDC in commit order .-> Log[("Booking Change Log, by supplier_id")]
+    Log --> Projector["Serial projector (assigns feed_seq)"]
     Projector --> ReadDB[(Supplier Read Store)]
     Supplier --> Edge[WAF / Gateway]
     Edge --> Auth[OAuth2 / mTLS / Quota]
@@ -125,10 +131,10 @@ sequenceDiagram
     participant S as Supplier
     B->>D: Commit booking and outbox
     D->>C: Publish from log position
-    C->>P: At-least-once change
-    P->>R: Apply only newer booking version
+    C->>P: Changes in commit order (at-least-once)
+    P->>R: Assign next feed_seq, apply only newer version
     S->>R: GET changes via API
-    R-->>S: Ordered page + next cursor
+    R-->>S: Page by feed_seq + next cursor + watermark
 ```
 
 Bootstrap by capturing an LSN, taking a consistent snapshot, loading idempotently, then replaying from that LSN before cutover.
@@ -161,7 +167,8 @@ Bootstrap by capturing an LSN, taking a consistent snapshot, loading idempotentl
 
 - Multi-AZ synchronous durability for serving primary.
 - Async replicas only when lag is within freshness SLA.
-- External view is eventually consistent; sequence/version makes it monotonic and replayable.
+- External view is eventually consistent; commit-ordered `feed_seq` plus booking version make it monotonic and replayable.
+- RPO/RTO by data class: booking OLTP RPO ≈ 0 (synchronous/quorum replication), RTO in minutes; the read store is derived, so it is rebuilt from a snapshot plus CDC replay and its RTO is the catch-up time.
 - Never promise exactly-once HTTP delivery.
 - Regional failover preserves one writer or uses database consensus/fencing.
 
@@ -172,7 +179,7 @@ Recommendation: immediate guardrails plus read replica, then CDC projection as t
 ## Production testing
 
 - Unit: cursor, tenant binding, version/tombstone, rate cost.
-- Component: real DB indexes, outbox replay, duplicate/out-of-order events.
+- Component: real DB indexes, outbox replay, duplicate/out-of-order events, and commit order (A takes the lower insert sequence but commits after B is read and checkpointed; A must still arrive).
 - Contract: OpenAPI and supplier fixtures.
 - Security: Supplier A attempts Supplier B's cursor/data.
 - Load/resilience: burst, lag, cache loss, DB failover, poison event.
@@ -188,7 +195,11 @@ API latency/errors/throttles, projection lag, oldest event, duplicate/out-of-ord
 **Replica or CDC?** Replica first for fast isolation; CDC for stable external schema and independent recovery.  
 **When shard?** At measured storage/IO/recovery/noisy-neighbor thresholds, not 1.7 QPS.
 
+**Webhooks or polling?** Webhooks are change hints that cut latency (signed, small, retried); polling the `feed_seq` feed stays the source of truth, so a lost webhook only delays a supplier's sync.
+
+**Interviewer checkpoint:** After the API contract, pause: "Is at-least-once delivery with `(booking_id, version)` dedupe acceptable to suppliers, or do any need snapshot exports?"
+
 ## Spoken close
 
-> I protect checkout by moving supplier reads to a tenant-safe CDC projection. The external contract is an immutable, cursor-based change feed with explicit freshness, tombstones, quotas, and replay. At this scale I use one multi-AZ relational serving cluster, adding sharding only at measured thresholds, and launch through shadowing, reconciliation, and supplier canaries.
+> I protect checkout by moving supplier reads to a tenant-safe CDC projection. The external contract is an immutable, commit-ordered, cursor-based change feed with explicit freshness, tombstones, quotas, and replay. At this scale I use one multi-AZ relational serving cluster, adding sharding only at measured thresholds, and launch through shadowing, reconciliation, and supplier canaries.
 

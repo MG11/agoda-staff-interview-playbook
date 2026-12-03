@@ -73,14 +73,14 @@ AVAILABLE -> HELD -> SOLD
 ```text
 CREATED
   -> HOLD_ACTIVE
-  -> PAYMENT_PENDING
-  -> CONFIRMED
+  -> PAYMENT_PENDING   (authorize + capture; bounded by payment_deadline_at)
+  -> CONFIRMED         (only after capture succeeds)
 
 Terminal/repair states:
   HOLD_EXPIRED
   PAYMENT_FAILED
   CANCELLED
-  UNKNOWN_PAYMENT
+  PAYMENT_UNKNOWN
   CONFIRMATION_FAILED
   REFUND_PENDING
 ```
@@ -191,6 +191,7 @@ hold(
   event_id,
   state,
   expires_at,
+  payment_deadline_at,      -- set on HOLD_ACTIVE -> PAYMENT_PENDING
   idempotency_key,
   request_hash,
   version
@@ -258,7 +259,8 @@ section_inventory(
   capacity,
   held,
   sold,
-  version
+  version,
+  CHECK (held >= 0 AND sold >= 0 AND held + sold <= capacity)
 )
 
 hold_item(
@@ -268,9 +270,12 @@ hold_item(
   allocation_bucket_id,
   quantity,
   state,
-  PRIMARY KEY(hold_id, section_id, allocation_bucket_id)
+  PRIMARY KEY(hold_id, section_id, allocation_bucket_id),
+  CHECK (quantity > 0)
 )
 ```
+
+The CHECK constraints are a last line of defense: any bug that would push `held + sold` past capacity, drive a counter negative, or record a non-positive quantity aborts the transaction instead of silently overselling. Allocation buckets carry the same checks against their sub-capacity.
 
 The counter alone is insufficient because expiry/confirmation must prove which hold owns which quantity. In one local transaction on the event/section shard:
 
@@ -323,7 +328,7 @@ Expiry transition is idempotent:
 2. Release seats/capacity still owned by that hold.
 3. Write outbox event in same transaction.
 
-If payment may be in flight, state and policy matter. Stop new payment before expiry, or atomically extend the hold before starting a permitted payment attempt.
+If payment may be in flight, state and policy matter. Stop new payment before expiry, or atomically move the hold to `PAYMENT_PENDING` with `payment_deadline_at` before starting a permitted payment attempt. This expiry scanner skips `PAYMENT_PENDING`; the payment-deadline scanner in section 10 resolves those holds.
 
 ## 10. Payment and confirmation saga
 
@@ -342,20 +347,23 @@ sequenceDiagram
     B-->>U: Hold active
     U->>B: POST /orders
     B->>O: Create durable order/payment step
-    B->>P: Authorize with stable key
-    P->>X: Authorization
-    X-->>P: Authorized / Declined / Unknown
+    B->>I: Hold -> PAYMENT_PENDING + payment_deadline_at
+    B->>P: Authorize, then capture (stable key per attempt)
+    P->>X: Authorization and capture, or one immediate sale
+    X-->>P: Captured / Declined / Capture failed / Unknown
     P-->>B: Durable payment status
-    alt Authorized
+    alt Captured
         B->>I: HELD by hold_id -> SOLD
         B->>O: Order -> CONFIRMED + outbox
         B-->>U: Confirmed
-    else Declined
+    else Declined or capture failed
+        B->>P: Void authorization if one exists
         B->>I: Release hold
         B->>O: Order -> PAYMENT_FAILED
         B-->>U: Failed
     else Unknown
-        B->>O: Order -> UNKNOWN_PAYMENT
+        B->>I: Keep seats held, extend hold
+        B->>O: Order -> PAYMENT_UNKNOWN
         B-->>U: Processing
     end
 ```
@@ -364,16 +372,23 @@ Preferred flow:
 
 1. Inventory hold is committed.
 2. Order/idempotency record is committed.
-3. Payment authorization uses stable provider idempotency key.
-4. On authorized payment, Inventory conditionally changes only that hold's units to `SOLD` and writes an outbox event in its local transaction.
-5. The booking workflow idempotently changes the order to `CONFIRMED`; the inventory outbox/reconciler retries this projection if the process dies between the two stores. These are not one cross-service transaction.
-6. If the inventory confirmation loses an expiry race, void/refund the authorization and keep the order in a compensating state until resolved.
-7. On decline, release the hold.
-8. On payment timeout, mark `UNKNOWN_PAYMENT`; query provider/webhook/reconcile before retrying.
+3. Before any provider call, the hold moves `HOLD_ACTIVE → PAYMENT_PENDING` with `payment_deadline_at`; the plain hold-expiry scanner skips it.
+4. Payment authorization uses stable provider idempotency key; capture is a separate attempt with its own stable key, or authorization and capture are one immediate-sale call.
+5. Only after capture succeeds, Inventory conditionally changes only that hold's units to `SOLD` and writes an outbox event in its local transaction.
+6. The booking workflow idempotently changes the order to `CONFIRMED`; the inventory outbox/reconciler retries this projection if the process dies between the two stores. These are not one cross-service transaction.
+7. If the inventory confirmation still loses an expiry race, refund the capture and keep the order in a compensating state until resolved.
+8. On decline, release the hold. On capture failure (after soft-decline retries within `payment_deadline_at`), void the authorization, release the hold, and mark the order `PAYMENT_FAILED`.
+9. On authorization or capture timeout, mark `PAYMENT_UNKNOWN`: keep the seats held with an extended hold and resolve by the known provider ID (query/webhook/reconcile); any retry reuses the same idempotency key.
+
+Capture lifecycle for tickets:
+
+- Capture policy (Payments with Product; Finance signs off): capture right after authorization, or use an immediate sale, and confirm only after capture succeeds; a ticket purchase completes in minutes, far inside the stored `auth_expires_at`.
+- Capture attempts move `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN` (steps 8–9); invariants `Σcaptured ≤ authorized` and, after refunds, `Σrefunded ≤ Σcaptured`.
+- A scanner on `(state, payment_deadline_at)` resolves overdue `PAYMENT_PENDING` holds by the same rules; it never releases a seat whose capture may have succeeded.
 
 If hold expires just as payment succeeds:
 
-- Use a short confirmation grace or atomically transition hold to `PAYMENT_PENDING` before the provider call.
+- The `PAYMENT_PENDING` transition with `payment_deadline_at` (step 3) is the fence; a short confirmation grace is the weaker alternative.
 - Reconciliation either confirms if inventory is still reserved or voids/refunds payment.
 - User sees `PROCESSING`, not a false failure/success.
 
@@ -386,13 +401,33 @@ For each mutating API:
 ```text
 scope: account + operation
 key: client Idempotency-Key
-stored: request hash + resource ID + status/response
+stored: canonical request hash + resource ID + status/response
 ```
 
-- Same key and same request returns the first outcome.
-- Same key with different request returns `409`.
+- A mutating call without a key returns `400 IDEMPOTENCY_KEY_MISSING`.
+- Same key and same request hash replays the stored first outcome.
+- Same key with a different request hash returns `422 IDEMPOTENCY_KEY_REUSED`; a retry while the first request is still running returns `409 REQUEST_IN_PROGRESS` with `Retry-After`. These codes align with `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard).
+- The key is bound to the canonical request hash before any external payment call.
+- Domain conflicts stay separately coded problem+json errors, such as `409 SEAT_UNAVAILABLE` or `409 INVALID_STATE_TRANSITION`; clients branch on `code`, not on status alone.
 - Stable downstream payment/supplier keys are derived from the local workflow step, not regenerated on retry.
-- Database unique constraints enforce idempotency under races.
+- Database unique constraints enforce idempotency under races:
+
+```text
+orders(
+  order_id PRIMARY KEY,
+  account_id,
+  hold_id,
+  state,
+  amount_minor,
+  currency,
+  idempotency_key,
+  request_hash,
+  provider_payment_id,
+  version,
+  UNIQUE(hold_id),                     -- one order, so one charge, per hold
+  UNIQUE(account_id, idempotency_key)
+)
+```
 
 ## 12. Partitioning and hot events
 
@@ -430,6 +465,8 @@ For strict seat ownership, a single write home per event is the simplest correct
 
 Active-active writes for the same seat require a strongly consistent global database/consensus and add latency/complexity. Recommend only if the SLO justifies it.
 
+RPO/RTO by data class: holds, orders, payments, and sold inventory need RPO ≈ 0 through synchronous multi-AZ/quorum replication and an RTO of minutes (selling pauses during fenced failover); waiting-room order must survive failover (durable ranks or a recorded seed); seat-map and availability caches are rebuildable (no RPO; RTO = warm-up).
+
 ## 14. Failure scenarios
 
 | Failure | Correct behavior |
@@ -437,7 +474,8 @@ Active-active writes for the same seat require a strongly consistent global data
 | User retries hold/order | Idempotency returns existing resource. |
 | Two users select same seat | One conditional transaction succeeds; other receives conflict and alternatives. |
 | Booking pod dies after hold commit | Hold exists durably; response retry finds it by idempotency key. |
-| Payment times out | State becomes `UNKNOWN_PAYMENT`; status query/webhook/reconciliation resolves it. |
+| Payment times out | State becomes `PAYMENT_UNKNOWN`; status query/webhook/reconciliation resolves it. |
+| Capture fails or is unknown after authorization | Failed: void the authorization and release the seat. Unknown: `PAYMENT_UNKNOWN`, extended hold, reconcile by provider ID with the same key. |
 | Payment succeeds, confirmation write fails | Outbox/workflow retry confirms or voids/refunds; no blind second charge. |
 | Expiry message duplicates | Conditional state transition makes it harmless. |
 | Cache shows available but DB says held | Hold request fails; cache is advisory and updates asynchronously. |
@@ -451,7 +489,7 @@ Active-active writes for the same seat require a strongly consistent global data
 - Hold attempt, conflict, latency, expiry, extension.
 - Inventory invariant checks and oversell count.
 - Orders by state and age.
-- Payment authorization/decline/unknown, provider latency, duplicate webhooks.
+- Payment authorization/capture success, decline, failure, and unknown; `PAYMENT_PENDING` holds past `payment_deadline_at`; provider latency; duplicate webhooks.
 - Confirmation and ticket issuance lag.
 - Cache staleness and DB/cache divergence.
 - Per-event/shard CPU, lock wait, conditional-write conflicts.
@@ -460,9 +498,10 @@ Active-active writes for the same seat require a strongly consistent global data
 ## 16. Testing
 
 - Concurrency test: thousands of contenders for one seat; exactly one hold.
-- Property test: `held + sold <= capacity`.
+- Property test: `held + sold <= capacity`; CHECK constraints reject over-capacity, negative counters, and non-positive quantities.
 - Multi-seat all-or-none and deadlock tests.
 - Expiry/payment race at exact boundaries.
+- Capture failed/unknown after authorization, and late provider success after `payment_deadline_at`.
 - Duplicate client requests, provider webhooks, and queue events.
 - Pod death after every durable step.
 - Flash-sale load with realistic skew, not uniform event IDs.
@@ -470,24 +509,28 @@ Active-active writes for the same seat require a strongly consistent global data
 - Database failover and event-home fencing.
 - Reconciliation from provider and inventory ledgers.
 
+Migration/rollback: schema changes are additive (nullable `payment_deadline_at`); add each CHECK as `NOT VALID`, then `VALIDATE CONSTRAINT` once violating rows are fixed (PostgreSQL syntax); ship confirm-after-capture per event behind a flag with in-flight orders pinned to their flow version, so rollback is a flag flip for new orders.
+
+Decision rights: Payments owns capture policy and retries (with Product; Finance signs off); Product owns hold duration, availability messaging, and, with each organizer, purchase limits; Risk owns bot thresholds; Legal/Compliance owns regulatory text; the owning engineering team owns SLOs, on-call, and on-sale pause/resume.
+
 ---
 
 # Part B — Movie-seat booking concise answer
 
-Use the same assigned-seat model.
+Use the same assigned-seat model. Part B assumes seat inventory and bookings share one relational database (one show's seats and bookings on one shard); that is what makes step 5 atomic. Part A's split inventory and order services instead need its outbox/saga.
 
 Flow:
 
 1. Read cached seat map.
 2. `POST /holds` performs conditional transactional claim.
 3. Return hold expiry.
-4. Authorize payment with idempotency.
-5. Convert held seat and booking to confirmed in one local transaction.
-6. On payment decline release; on timeout mark unknown and reconcile.
+4. Move the hold to `PAYMENT_PENDING` with `payment_deadline_at`, then authorize and capture with stable idempotency keys (or one immediate-sale call).
+5. Only after capture succeeds, change the held seats to `SOLD`, the booking to `CONFIRMED`, and insert the outbox event in the same database transaction.
+6. On decline, release. On capture failure, void the authorization and release. On timeout, mark `PAYMENT_UNKNOWN`, keep the seats held with an extended hold, and reconcile by the known provider ID, retrying only with the same idempotency key.
 
 Question: “What happens if two users book the same seat?”
 
-> Both may see stale availability, but availability display is advisory. Their hold transactions contend on the authoritative seat row/version. Exactly one conditional update commits; the loser receives `409 SeatUnavailable`. We never hold a database lock during payment—the winning user has an expiring durable hold.
+> Both may see stale availability, but availability display is advisory. Their hold transactions contend on the authoritative seat row/version. Exactly one conditional update commits; the loser receives `409 SEAT_UNAVAILABLE`. We never hold a database lock during payment—the winning user has an expiring durable hold.
 
 ---
 
@@ -682,5 +725,5 @@ Protects the system and improves fairness under demand far beyond supply. It doe
 
 # Part F — Two-minute final summary
 
-> I would put a waiting room in front of a hot sale so the inventory path receives bounded traffic. The source of truth is a partitioned inventory store: assigned seats use a conditional transactional transition from available to an expiring hold; general admission uses an atomic capacity decrement, split into hard-cap allocation buckets only when one counter becomes hot. We never hold a database lock while calling payment. A durable order saga authorizes payment, confirms inventory, emits through an outbox, and represents unknown provider outcomes for reconciliation. Every mutation is idempotent. Cached seat maps are advisory, event writes have one home region unless we pay for global consensus, and tests prove the capacity invariant under races, retries, expiry, process loss, and failover.
+> I would put a waiting room in front of a hot sale so the inventory path receives bounded traffic. The source of truth is a partitioned inventory store: assigned seats use a conditional transactional transition from available to an expiring hold; general admission uses an atomic capacity decrement, split into hard-cap allocation buckets only when one counter becomes hot. We never hold a database lock while calling payment. A durable order saga authorizes and captures payment, confirms inventory only after capture, emits through an outbox, and represents unknown provider outcomes for reconciliation. Every mutation is idempotent. Cached seat maps are advisory, event writes have one home region unless we pay for global consensus, and tests prove the capacity invariant under races, retries, expiry, process loss, and failover.
 

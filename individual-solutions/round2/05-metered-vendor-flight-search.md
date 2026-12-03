@@ -22,7 +22,7 @@
 
 - Minimize vendor cost per successful booking.
 - p95 useful result under two seconds.
-- Never exceed contractual quota.
+- Never exceed contractual quota; a daily cap is a hard limit per vendor billing day.
 - One slow vendor cannot delay or exhaust others.
 - Planner decisions are measurable, versioned, and reversible.
 
@@ -38,15 +38,26 @@ naive fan-out = 58,000 paid calls/sec
 
 The planner and cache produce an order-of-magnitude cost reduction.
 
+Cost (illustrative assumptions): $0.001 fee per paid call and ~500:1 look-to-book, i.e., 500 searches per booking. Reported ratios are roughly 100–300:1 on airline sites and 1,000+:1 for OTAs (2019 IATA-commissioned study, as reported by secondary sources).
+
+```text
+paid calls/search = 30% × 12 = 3.6            (naive: 100)
+daily paid calls ≈ 5M × 3.6 = 18M ≈ $18k/day  (naive: 500M ≈ $500k/day)
+look-to-book (paid) = 500 × 3.6 = 1,800 calls/booking
+cost/booking = look-to-book × fee = 1,800 × $0.001 ≈ $1.80  (naive: $50)
+```
+
+Cost per supplier call = fee plus any GDS/airline excessive-search (look-to-book) surcharge once a contracted ratio is exceeded; thresholds and fees are contract-specific, so model them per vendor in `call_cost` (a vendor called often but rarely booked accrues the worst ratio). Budget against cost/booking versus booking margin: Product with Finance owns the target; Partner/Supplier management owns contracts, fees, and caps.
+
 ## 5. Entities
 
 ```text
 canonical_search, cached_snapshot, vendor_profile,
-quota_allocation, call_cost, vendor_task,
+quota_counter, quota_lease, call_cost, vendor_task,
 normalized_offer, planner_decision
 ```
 
-Vendor profile contains market coverage, latency/error, competitiveness, cost, and remaining quota.
+Vendor profile contains market coverage, latency/error, competitiveness, cost, and remaining quota. `quota_counter(vendor_id, billing_day, cap, booking_reserve, leased, committed)` uses the date in the vendor's contractual timezone; `quota_lease(lease_id, vendor_id, billing_day, holder, amount, used, expires_at)`.
 
 ## 6. API
 
@@ -61,9 +72,9 @@ Response includes age, selected/completed/failed vendor counts, and whether live
 
 - Redis/search index for hot aggregated snapshots.
 - Durable normalized results by canonical key/time.
-- Quota/cost ledger strongly consistent enough to prevent overspend.
+- Quota ledger: one strongly consistent atomic counter per `(vendor_id, billing_day)` with reserve → commit/release, reconciled against vendor-reported usage.
 - Vendor metrics/time series for planner features.
-- Index `(canonical_key, created_at DESC)` and `(vendor_id, quota_period)`.
+- Index `(canonical_key, created_at DESC)` and `(vendor_id, billing_day)`.
 
 ## 8. Architecture
 
@@ -84,7 +95,7 @@ flowchart LR
 ## 9. Components
 
 - Planner scores expected marginal coverage/price/conversion against call cost/latency.
-- Budget service reserves tokens before dispatch.
+- Budget service reserves from the pod's lease on the vendor's daily counter before dispatch, commits once the call is sent (the vendor may count it even on timeout), and releases if the task is dropped unsent.
 - Connector pools enforce per-vendor bulkheads and deadlines.
 - Cache/coalescer reuses identical searches.
 - Analytics evaluates whether each vendor actually adds value.
@@ -106,12 +117,14 @@ sequenceDiagram
     V-->>A: Results
     A-->>C: Useful partial result
     P->>V: Wave 2 only if quality/deadline justify
+    P->>B: Commit sent calls, release unsent
 ```
 
 ## 11. Scaling and partitioning
 
 - Partition search/cache by canonical key hash.
-- Partition quota by vendor and period; allocate token slices to connector regions/pods with bounded overshoot.
+- Hard daily cap: atomic counter per `(vendor_id, billing_day)`, billing day in the vendor's contractual timezone. Regions/pods lease budget chunks (tens of seconds of their traffic) so the hot path stays local. A released lease returns its unused budget to the pool; a lease that expires unreported counts as fully used until reconciliation, and holders stop spending a clock-skew margin before expiry. Search leases never exceed `cap − booking_reserve`; booking/reprice may also draw on the reserve.
+- A per-vendor token bucket only smooths per-second rate: it admits up to `B + r·T` calls over a window `T` and ignores the billing day, so it cannot enforce a daily cap. Add a per-vendor concurrency cap.
 - Coalesce hot routes/dates.
 - Separate interactive and background-refresh priorities.
 - Use dedicated connector capacity for high-value/fragile vendors.
@@ -122,12 +135,13 @@ sequenceDiagram
 - Adaptive refresh: short TTL for near-term volatile flights; longer for stable future dates.
 - Request coalescing and proactive refresh for popular keys.
 - Deadline-aware queue drops work whose result cannot be used.
-- Reserve quota for booking/reprice calls before speculative search.
+- Reserve a booking/reprice slice (`booking_reserve`) of each daily cap before speculative search.
 
 ## 13. Failures and bottlenecks
 
 - Quota nearly exhausted: reduce exploration/low-value calls, serve age-labeled cache.
-- Distributed counters drift: centrally allocate bounded slices/reconcile.
+- Usage drift (vendor counts retries/timeouts differently): reconcile committed usage against vendor-reported usage, shrink the remaining budget, alert.
+- Quota service unavailable: pods spend only leases already held; speculative search degrades to cache (fail closed).
 - Vendor `429`: honor `Retry-After`; no cross-pod retry storm.
 - Planner bug: versioned policy, kill switch, fallback deterministic supplier set.
 - Cache loss: durable result fallback and controlled live-call admission.
@@ -135,7 +149,8 @@ sequenceDiagram
 ## 14. Consistency and availability
 
 - Search results are eventual/partial.
-- Quota enforcement requires bounded strong coordination or preallocated hard limits.
+- The hard daily cap needs strong consistency only on the `(vendor_id, billing_day)` counter that grants leases; per-call reserve/commit is local to a lease.
+- RPO/RTO: quota counters need RPO ≈ 0 (synchronous/quorum replication) or a conservative rebuild (granted leases counted as fully used, checked against vendor-reported usage); caches and results are rebuildable.
 - Favor cached/partial availability over paid fan-out explosion.
 - Booking correctness always revalidates authoritative vendor.
 
@@ -152,13 +167,15 @@ Evolve to contextual bandits only with exploration caps, offline evaluation, and
 
 ## Testing/metrics
 
-Test quota races across pods, identical-query coalescing, hot-key expiry, planner rollback, `429`, slow vendors, cache loss, and deadline wave stopping. Measure paid calls/search, cost/booking, quota utilization, vendor incremental coverage, best-price lift, cache hit, useful-result latency, and conversion.
+Test quota races across pods, billing-day rollover in the vendor's timezone, lease expiry/return, usage-reconciliation drift, identical-query coalescing, hot-key expiry, planner rollback, `429`, slow vendors, cache loss, and deadline wave stopping. Measure paid calls/search, cost/booking, quota utilization, vendor incremental coverage, best-price lift, cache hit, useful-result latency, and conversion.
 
 ## Follow-ups
 
 **Why not all vendors?** Fan-out is economically invalid and often violates quota.  
 **How preserve exploration?** Small bounded traffic share with explicit cost cap.  
 **What capacity gets priority?** Booking revalidation, then high-value interactive search, then background refresh.
+
+**Interviewer checkpoint:** After clarifying the cost model, pause: "Is each vendor limit a hard contractual daily cap with per-call fees, or only a rate limit? That decides between a reserved daily counter and simple per-second smoothing."
 
 ## Spoken close
 

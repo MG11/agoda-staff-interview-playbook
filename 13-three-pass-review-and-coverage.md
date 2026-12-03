@@ -1,6 +1,6 @@
 # Three-Pass Review and Coverage Verification
 
-Review completed: 2026-11-29
+Review completed: 2026-11-29; correctness and Staff-depth review: 2026-12-03 (see the final section).
 
 ## Final coverage result
 
@@ -82,7 +82,7 @@ Important corrections applied:
 - Corrected AP key-value CAS, quorum availability wording, and tombstone/TTL rebuild safety.
 - Corrected the flash-sale percentage calculation.
 - Fixed misleading outbox/result-log durability boundaries in diagrams.
-- Strengthened the Python example with per-supplier isolation, absolute monotonic deadlines, cache-failure degradation, alternative/provenance retention, deterministic ranking, and consecutive-request tests.
+- Strengthened the Python example with per-supplier isolation (corrected on December 3, 2026 from one worker per supplier, which serialized same-supplier calls, to a bounded per-supplier bulkhead), absolute monotonic deadlines, cache-failure degradation, alternative/provenance retention, deterministic ranking, and consecutive-request tests.
 
 ## Review pass 3 — interview usability
 
@@ -106,9 +106,32 @@ Improvements applied:
 - Local Markdown references resolve.
 - Markdown code fences are balanced.
 - The runnable Python example compiles.
-- Eleven focused unit tests pass, including cache outages, TTL boundaries, partial/total supplier failure, deterministic grouping, slow-supplier isolation, and consecutive requests.
+- Fifteen focused unit tests pass, including cache outages, TTL boundaries, partial/total supplier failure, deterministic grouping, slow-supplier isolation, consecutive requests, the December 3, 2026 E1/E2/E4 regressions (same-supplier concurrency, mixed-currency ranking, and a slow cache bounded by the request deadline), and a full-bulkhead fail-fast test.
 - The later plain-text export was readable as HTML and confirmed the exact 24 summaries and their embedded URLs.
 - All 19 unique destination pages were subsequently opened through the user-authorized Copilot Browser integration, and their readable main text was audited in `14-browser-source-audit.md`.
 - The audit corrected evidence labels for ticket booking and daily-batch payments, and corrected movie-seat booking from Round 3 to a later development-manager round.
 - Hidden comments, Premium solutions, private Notion pages, and other gated content are not represented as read.
 
+## December 3, 2026 correctness and Staff-depth review
+
+Scope: every chapter, all 24 standalone answers, and `code-review-example/` at `a18b322`, checked for correctness and Staff-level depth against technical, regulatory, and community sources (`sources.md` items 18–46). Fixes applied:
+
+- **E1 (P0):** one worker per supplier serialized same-supplier calls; the Python example now uses a bounded per-supplier bulkhead (`supplier_concurrency=16`) that skips instead of queueing.
+- **E2 (P0):** offers in another currency were ranked against the query currency; such a response now fails closed with `InvalidSupplierResponseError` and is not cached.
+- **E3 (P0):** insert-time sequences can commit out of order, so the cursor feed could skip committed changes; feeds now page by a commit-ordered `feed_seq` with a closed watermark and `410 Gone` resync.
+- **E4 (P1):** the deadline started after the cache read and cache writes were unbounded; the deadline now starts first and every cache call is budgeted.
+- **E5 (P1):** the payment state machine allowed `CAPTURED → FAILED`; money facts, operation attempts, and the review hold are now modeled separately.
+- **E6 (P1):** a new coupon campaign version reset the budget and per-account limits; both are now keyed by `campaign_id` only.
+- **E7 (P1):** token buckets were presented as hard daily quotas; hard caps now use an atomic per-billing-day counter with reserve/commit and leased chunks, and buckets only smooth.
+- **E8 (P1):** KV writes lacked causal context; `get` returns `{values[], context}` and `put`/`delete` carry it.
+- **E9 (P2):** `206` was used for partial results; responses now use `200` with `status: "PARTIAL"` and completeness metadata.
+- **E10 (P2):** R3-09 replica load corrected to 2.2M replica operations/s.
+- **E11 (P2):** R3-09 storage aligned with ch09: 10 PB logical, about 30 PB replicated, and 43–60 PB provisioned.
+- **E12 (P2):** ch05 now names the real cache-poisoning path, an unknown vendor, and its refactor caches only complete results.
+- **E13 (P2):** ch07 Part B no longer implies one transaction across the seat-inventory and booking services.
+- **E14 (P2):** linearizable reads now cover ReadIndex, lease reads, and why `R + W > N` is not enough.
+- **E15 (P2):** idempotency-key errors align with the IETF draft (`400` missing, `422` reused, `409` in progress); domain conflicts keep separate codes.
+
+Staff-gap themes: the payment capture lifecycle (authorization expiry, capture states, cumulative invariants, and failure paths), regulatory price display and personalized-pricing rules, RFC 9309 crawler etiquette, corrected capacity and cost arithmetic, RPO/RTO by data class, migration and rollback, decision rights, burn-rate alerting, and one interviewer checkpoint per standalone answer.
+
+Validation (December 3, 2026): `code-review-example` unit tests passed 15/15 in each of 3 runs (11 existing, 3 E1/E2/E4 regressions, 1 bulkhead fail-fast), and `py_compile` passed. All 60 Mermaid blocks in 43 Markdown files (32 flowchart, 28 sequence) parse with 0 failures, all 5 Markdown Python blocks parse, and all 24 internal links resolve with no unbalanced fences. All 24 standalone answers have exactly 15 numbered sections and one interviewer checkpoint. Leftover greps return only intentional hits: the regression test's single-caller executor, ch14's dated November 29 observations with December 3 updates, the E9 `206` references, and ch07's shard-local transaction. `git diff --check` is clean, and no `.pyc` files are tracked.

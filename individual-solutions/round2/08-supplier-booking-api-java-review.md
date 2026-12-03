@@ -38,12 +38,12 @@ Use a relational serving store; avoid premature sharding. Data history, not API 
 
 ```text
 supplier_booking_change(
-  supplier_id, sequence, booking_id, version,
+  supplier_id, feed_seq, booking_id, version,
   operation, changed_at, payload, source_event_id
 )
 ```
 
-Primary key `(supplier_id, sequence)`; unique source event; current projection keyed `(supplier_id, booking_id)`.
+`UNIQUE(supplier_id, feed_seq)` (the primary key); unique source event; current projection keyed `(supplier_id, booking_id)`. `feed_seq` is a contiguous per-supplier sequence that a single serial projector assigns in CDC commit order. Never page by an insert-time sequence: if transaction A gets 101 and B gets 102, and B commits first, a reader that checkpoints 102 never sees 101. The projector saves its source position (LSN/binlog offset) and last `feed_seq` in the same transaction as each batch; the unique constraint also fences a zombie projector after a rebalance.
 
 ## 6. API
 
@@ -51,31 +51,36 @@ Primary key `(supplier_id, sequence)`; unique source event; current projection k
 GET /v1/booking-changes?after=<signed-cursor>&limit=500
 ```
 
-Supplier identity comes from OAuth2 client credentials/mTLS. Cursor binds tenant, filters, upper sequence, last sequence, and expiry. Use bounded filters and documented errors/retry.
+Supplier identity comes from OAuth2 client credentials/mTLS. The signed cursor binds tenant, filters, `after_feed_seq`, and expiry; the query is `WHERE supplier_id = :s AND feed_seq > :after_feed_seq ORDER BY feed_seq LIMIT :n`. Each page returns `watermark_feed_seq`, a closed watermark: nothing at or below it can appear later. Delivery is at-least-once; clients dedupe by `(booking_id, version)`. Cursor expiry is separate from data retention: a cursor older than retention returns `410 Gone`, and the client resynchronizes from a snapshot, then replays from its `as_of_feed_seq`. Use bounded filters and documented errors/retry.
 
 ## 7. Database and indexes
 
 - Quick migration: monitored read replica.
 - Target: CDC-fed supplier-safe read store.
-- Index update/check-in access paths with supplier first.
+- Index update/check-in access paths with supplier first; the feed reads `(supplier_id, feed_seq)`.
 - Keep tombstones/log retention through client replay SLA.
+- Migration/rollback: run the replica and CDC projection side by side, compare per-supplier counts and versions, move suppliers behind a flag, and keep the replica path as rollback until reconciliation is clean.
 
 ## 8. Architecture
 
 ```mermaid
 flowchart LR
-    Booking --> DB[(Booking DB + Outbox)]
-    DB -. CDC .-> Log[(Change Log)]
-    Log --> Projection[Projection Workers]
-    Projection --> Read[(Supplier Read DB)]
-    Supplier --> Gateway[Auth / Quota]
+    Booking[Booking Service] -->|"one transaction"| DB[("Booking DB + Outbox")]
+    DB -.->|"CDC in commit order"| Log[("Change log keyed by supplier_id")]
+    Log --> Projector["Serial projector assigns feed_seq"]
+    Projector --> Read[("Supplier Read DB")]
+    Recon[Reconciliation] -.->|"compare versions"| DB
+    Recon -.-> Read
+    Supplier[Supplier client] --> Gateway["Gateway (Auth/Quota)"]
+    Gateway -.-> Keys[("Policy / JWK cache")]
     Gateway --> API[Booking API]
-    API --> Read
+    API -->|"page by feed_seq"| Read
+    API -.->|"page + signed cursor"| Supplier
 ```
 
 ## 9. Components
 
-Gateway handles identity/quota; projection handles schema/redaction/version; API handles cursor contract; reconciliation detects divergence. The read replica is a transitional optimization, not the long-term external boundary.
+Gateway handles identity/quota from a cached policy/JWK set; the serial projector assigns `feed_seq` in commit order and handles schema/redaction/version; API handles the cursor contract; reconciliation compares OLTP versions with the read store and repairs divergence. The read replica is a transitional optimization, not the long-term external boundary.
 
 ## 10. Flow
 
@@ -83,18 +88,24 @@ Gateway handles identity/quota; projection handles schema/redaction/version; API
 sequenceDiagram
     participant B as Booking Service
     participant D as DB + Outbox
-    participant P as Projector
-    participant S as Supplier API
-    B->>D: Commit booking/version
-    D->>P: CDC event
-    P->>P: Idempotent version upsert
-    S->>P: Read ordered changes
-    P-->>S: Page + checkpoint
+    participant P as Serial Projector
+    participant R as Supplier Read DB
+    participant A as Booking API
+    participant G as Gateway
+    participant S as Supplier Client
+    B->>D: Commit booking version and outbox row in one transaction
+    D->>P: CDC event in commit order
+    P->>R: One transaction: append at next feed_seq, upsert newer version, save source position
+    S->>G: GET booking-changes with signed cursor
+    G->>A: Authenticated supplier_id and cursor
+    A->>R: Rows after after_feed_seq, ordered by feed_seq
+    R-->>A: Rows up to watermark_feed_seq
+    A-->>S: Page and next signed cursor, via gateway
 ```
 
 ## 11. Scaling and partitioning
 
-Stateless Java API, connection pools, multi-AZ DB, time-partition history. Shard by supplier only after measured storage/IO/recovery/noisy-neighbor trigger.
+Stateless Java API, connection pools, multi-AZ DB, time-partition history. The projector is serial per supplier partition, which commit-ordered `feed_seq` requires; partition CDC by `supplier_id` so suppliers project in parallel. Shard by supplier only after measured storage/IO/recovery/noisy-neighbor trigger.
 
 ## 12. Cache and queues
 
@@ -102,11 +113,11 @@ Cache policy/JWK/reference data, not every unique cursor response. CDC is at-lea
 
 ## 13. Failures
 
-CDC lag, poison event, replica lag, tampered cursor, credential revocation, and oversized ranges all have explicit behavior/alerts. Do not return false empty data on dependency error.
+CDC lag, poison event, replica lag, tampered cursor, credential revocation, and oversized ranges all have explicit behavior/alerts. A cursor older than retention returns `410 Gone` with snapshot resync; a zombie projector after a rebalance is fenced by `UNIQUE(supplier_id, feed_seq)`. Do not return false empty data on dependency error.
 
 ## 14. Consistency/availability
 
-OLTP is authoritative; supplier projection is eventually consistent with measurable lag. Change sequence gives replayable convergence. Multi-AZ serving DB and API provide availability.
+OLTP is authoritative; supplier projection is eventually consistent with measurable lag. Commit-ordered `feed_seq` gives replayable convergence. Multi-AZ serving DB and API provide availability. RPO/RTO: the booking DB needs RPO ≈ 0 through synchronous/quorum replication and RTO in minutes; the read store is rebuildable from snapshot plus CDC replay, so its RTO is failover or rebuild time.
 
 ## 15. Trade-offs
 
@@ -132,8 +143,14 @@ Required findings:
 4. Cache key may omit supplier/context.
 5. Broad exception-to-empty hides outage.
 6. TTL milliseconds/seconds errors.
+7. Null safety: `supplier.equals("A")` throws `NullPointerException` for a null supplier; validate at the boundary with a `SupplierId` value type or `Objects.requireNonNull`, and return empty collections rather than `null`.
+8. Thread safety: a shared `HashMap` cache or registry mutated by request threads can lose updates or corrupt state; build an immutable map at startup, or use `ConcurrentHashMap.computeIfAbsent` for mutable state.
+9. Resource lifetime: per-call streams, responses, and connections are `AutoCloseable`, so use try-with-resources; pooled clients are long-lived and closed by the container.
+10. Interrupts: never swallow `InterruptedException`; restore the flag with `Thread.currentThread().interrupt()` and stop work.
+11. Bounded concurrency: fan out on a bounded executor with a bounded queue and rejection policy, not the common pool, and bound each call with `CompletableFuture.orTimeout` from the remaining deadline. `orTimeout` does not stop the blocking call, so the client also needs socket timeouts.
+12. PII: do not log guest names, contact details, payment data, or raw supplier payloads; return only contract fields and mask identifiers in logs and exceptions.
 
-Refactor shape:
+Refactor shape (Java sketch; not compiled):
 
 ```java
 interface SupplierConnector {
@@ -146,7 +163,7 @@ Inject an immutable `Map<SupplierId, SupplierConnector>`, cache, repository, clo
 
 ## Testing/metrics
 
-Unit cursor/TTL/policy, component DB/CDC, connector contract, cross-tenant security, replay/duplicate, lag/failover, and canary comparison. Track projection lag, supplier/API p99, cache behavior, quota, invalid cursor, DLQ, and reconciliation.
+Unit cursor/TTL/policy, component DB/CDC, connector contract, cross-tenant security, replay/duplicate, lag/failover, and canary comparison. Add a commit-order test: two concurrent transactions commit out of insert order, and the feed still delivers both. Track projection lag, supplier/API p99, cache behavior, quota, invalid cursor, DLQ, and reconciliation.
 
 ## Follow-ups
 
@@ -154,7 +171,11 @@ Unit cursor/TTL/policy, component DB/CDC, connector contract, cross-tenant secur
 **What exception handling?** Typed domain failures; unexpected errors log/alert and do not become empty success.  
 **Factory or strategy?** Connector strategy selected from a DI registry; factory only composes instances.
 
+**Why not page by the database sequence?** It is assigned at insert, not commit, so a lower value can commit after a higher one and land behind the client's checkpoint. `feed_seq` is assigned after commit, in commit order.
+
+**Interviewer checkpoint:** After the CDC projection and cursor contract, pause: "Shall I move to the Java review now, or go deeper on replay and resync for suppliers that fall behind retention?"
+
 ## Spoken close
 
-> I would first fix tenant identity, GET/change-feed semantics, bounded queries, and external isolation. The target is a CDC-fed relational projection, not sharding at 1.7 QPS. In Java, supplier behavior moves behind injected connector strategies with typed failure, deadlines, reusable clients, and deterministic TTL/cursor tests.
+> I would first fix tenant identity, GET/change-feed semantics, bounded queries, and external isolation. The target is a CDC-fed relational projection paged by commit-ordered `feed_seq`, not sharding at 1.7 QPS. In Java, supplier behavior moves behind injected connector strategies with typed failure, deadlines, reusable clients, and deterministic TTL/cursor tests.
 

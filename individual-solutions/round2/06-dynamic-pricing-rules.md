@@ -55,7 +55,7 @@ POST /v1/rule-sets/{version}/rollouts
 POST /v1/rule-sets/{version}/rollback
 ```
 
-Evaluation is an internal contract receiving normalized typed facts and returning adjustments, rule IDs, and final guardrail result.
+Evaluation is an internal contract receiving normalized typed facts and returning adjustments, rule IDs, a `personalized` flag, and final guardrail result.
 
 ## 7. Database and indexes
 
@@ -82,7 +82,7 @@ flowchart LR
 ## 9. Components
 
 - Typed DSL prevents arbitrary code/remote IO.
-- Validator checks type, units, overlap, conflict, margin, and blast radius.
+- Validator checks type, units, overlap, conflict, margin, blast radius, and the attribute allow-list.
 - Compiler builds market/channel/time candidate indexes.
 - Evaluator atomically swaps immutable versions.
 - Rollout controller maps market/traffic to one version.
@@ -131,17 +131,27 @@ Order: eligibility -> priority -> exclusive stacking group -> compatible actions
 - Distribution is eventual, but activation references an immutable version and region readiness.
 - Data plane favors availability with last known good, never an unknown default.
 - Quote pins version for repeatability.
+- Honor-or-reprice: a quote keeps its pinned version until `valid_until`; a new version never silently changes it. If the price differs at booking (e.g., after a kill switch), return `PRICE_CHANGED` with a new quote (`quote_id`, total, `valid_until`). Never auto-accept: the customer resubmits with the new `quote_id`, unless the honor-or-reprice policy (Product with Finance) absorbs a within-tolerance change.
+- RPO/RTO: rule registry, approvals, and audit log need RPO ≈ 0 (synchronous/quorum replication) and RTO in minutes; compiled artifacts are rebuildable from the registry, and evaluators keep pricing on last known good meanwhile.
 
 ## 15. Trade-offs
 
 - Generic script: flexible but unsafe/non-deterministic.
-- Hard-coded logic: fast initially but unmaintainable.
+- Hard-coded logic: fast initially but unmaintainable. Migration: shadow-evaluate the DSL against the legacy path on live traffic, cut over per market behind a flag, and keep the legacy path as rollback until differential results match.
 - Typed DSL: recommended balance.
 - Precedence simplicity may reject some business flexibility; explicit policy beats ambiguous stacking.
 
 ## Tiered pricing
 
 Encode whether pricing is **volume** (all units use reached tier) or **graduated** (each band priced separately). Test exact boundaries and currency rounding.
+
+## Compliance and fairness (regulatory summary, not legal advice)
+
+- **Allowed facts:** conditions may use only allow-listed fields; protected attributes and their proxies (e.g., a postal code standing in for ethnicity) are excluded. The validator rejects other fields, and distribution analysis on simulations checks outcomes for proxy effects.
+- **Personalized prices (EU):** Directive (EU) 2019/2161 (Omnibus) inserted CRD Article 6(1)(ea): disclose when a price is personalized through automated decision-making. Demand-based dynamic pricing without personalization is not covered, and CRD Article 3(3)(k) excludes passenger transport services from Article 6, so the duty covers in-scope services such as hotel stays but not flight-only contracts. Rules using customer-level facts are tagged at approval, and the evaluator returns `personalized: true` so the UI shows the disclosure.
+- **Reference ("was") prices (EU):** the PID Article 6a prior-price rule (lowest price in the prior 30 days for reduction announcements) applies to goods, not services (Commission Notice 2021/C 526/02, snippet-only). Misleading reference prices for services such as rooms and flights fall under the UCPD; see also CJEU C-330/23 (September 26, 2024) on reduction announcements. Store price history and the reference-price basis per rule version so every strike-through price is provable.
+- **US lodging:** FTC Rule on Unfair or Deceptive Fees, 16 CFR Part 464 (published January 10, 2025, 90 FR 2066; effective May 12, 2025): short-term lodging and live-event tickets must display the total price including all mandatory fees. A `fee` action declares `mandatory` or `optional`, and mandatory fees are in the displayed total, never added at checkout.
+- **Decision rights:** Product owns disclosure UX and honor-or-reprice (tolerance with Finance); Legal/Compliance owns regulatory text and reviews the allow-list; the owning engineering team owns the engine SLOs and on-call.
 
 ## Testing/metrics
 
@@ -152,6 +162,8 @@ Golden tests, property tests, conflict/overlap tests, differential old/new traff
 **How resolve same-priority rules?** Stable rule ID only as deterministic tie-breaker; preferably reject ambiguous exclusive overlap.  
 **Database per request?** No; compile immutable snapshots.  
 **How audit?** Immutable versions, author/approver, reason/ticket, simulation, rollout, and applied rule IDs.
+
+**Interviewer checkpoint:** After the rule model, pause: "May rules use customer-level attributes (personalization, which triggers EU disclosure and fairness review), or only market, channel, inventory, and demand signals?"
 
 ## Spoken close
 

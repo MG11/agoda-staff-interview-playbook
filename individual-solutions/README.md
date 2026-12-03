@@ -23,12 +23,12 @@ Every supplied prompt has its own standalone answer using the 15-step HLD struct
 
 ## Round 3 — Architecture and scale
 
-Evidence caveats: concert flash sale is directly reported, while the separate ticket page did not visibly show Agoda attribution; the daily-batch prompt has the same attribution limitation; movie-seat booking was reported in a later development-manager round rather than Round 3.
+Evidence caveats: concert flash sale is directly reported. The separate Hello Interview ticket and daily-batch pages showed no Agoda attribution in the rendered company list on November 29, 2026. Update (December 3, 2026 authenticated audit): the ticket page is in the Agoda-filtered catalog, and its timeline lists Agoda Staff reports from late July and late June 2026 (round unspecified); the daily-batch page's timeline lists a late-November-2025 Agoda Staff report describing a 10M-DAU payment gateway rather than the 10k-TPS batch specification (medium confidence for the association, limited for the exact constraints). These are community reports, not official Agoda confirmation. Movie-seat booking was reported in a later development-manager round rather than Round 3.
 
 | # | Question and answer | Original source |
 |---|---|---|
 | 1 | [Flight search across 20–200 suppliers](round3/01-flight-search-20-200-suppliers.md) | [LeetCode IC5 report](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) |
-| 2 | [High-traffic ticket booking](round3/02-ticket-booking-system.md) | [Hello Interview prompt](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda); [confirmed Agoda concert variant](https://leetcode.com/discuss/interview-experience/7082771) |
+| 2 | [High-traffic ticket booking](round3/02-ticket-booking-system.md) | [Hello Interview prompt](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda); [directly reported Agoda concert variant](https://leetcode.com/discuss/interview-experience/7082771) |
 | 3 | [Order orchestration service](round3/03-order-orchestration-service.md) | [Hello Interview](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda) |
 | 4 | [Payment orchestration layer](round3/04-payment-orchestration-layer.md) | [Hello Interview](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda) |
 | 5 | [Payment gateway for 10M DAU](round3/05-payment-gateway-10m-dau.md) | [LeetCode Staff Bangkok report](https://leetcode.com/discuss/post/8487700) |

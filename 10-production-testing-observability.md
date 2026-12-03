@@ -117,7 +117,7 @@ This is a likely interview deep dive.
 Create deterministic fixtures and interleave writes:
 
 1. Fetch first page.
-2. Insert a row before/after the cursor.
+2. Insert a row before/after the cursor, including out-of-order commits (A gets sequence 101, B gets 102, B commits first).
 3. Update a row already read.
 4. Delete/cancel a row.
 5. Retry the same cursor.
@@ -126,7 +126,7 @@ Create deterministic fixtures and interleave writes:
 Verify:
 
 - No cross-tenant item.
-- No missing item within the documented snapshot/change-log contract.
+- No missing item within the documented snapshot/change-log contract; A is still delivered because the cursor follows commit-ordered `feed_seq`, not an insert-time sequence.
 - Duplicate behavior is documented and deduplicable.
 - Stable order uses a unique tie-breaker.
 - Cursor cannot be altered/reused with different filters or tenant.
@@ -146,6 +146,7 @@ For every mutation:
 - Same key and request concurrently from many threads.
 - Same key after timeout/retry.
 - Same key with a changed body.
+- Missing key on a retriable creation.
 - Process crash before/after local commit.
 - Event/webhook duplicates.
 - Out-of-order terminal and nonterminal events.
@@ -153,8 +154,8 @@ For every mutation:
 Expected:
 
 - Exactly one business resource/effect.
-- Conflicting reuse rejected.
-- Stable response/resource ID.
+- Conflicting reuse or a missing key is rejected: `422 IDEMPOTENCY_KEY_REUSED` for a changed body, `409 REQUEST_IN_PROGRESS` (+ `Retry-After`) while the original runs, `400 IDEMPOTENCY_KEY_MISSING` when absent (codes align with `draft-ietf-httpapi-idempotency-key-header-09`, IETF Internet-Draft published November 21, 2026; a draft, not a standard).
+- Stable response/resource ID: a completed same-key, same-body retry replays the stored response.
 - State never moves backward except through an explicit compensating transition.
 - Invalid transitions are visible and alerted, not silently ignored.
 
@@ -198,7 +199,7 @@ Verify:
 - Retry attempts and backoff fit the budget.
 - Non-retryable errors are not retried.
 - Circuit breaker opens/recover probes are bounded.
-- Per-supplier bulkhead prevents global pool exhaustion.
+- Per-supplier bulkhead prevents global pool exhaustion; when it is full, the call is skipped at once (not queued) and reported as missing in a partial response.
 - Ambiguous mutation becomes `UNKNOWN`, not a blind retry.
 - Partial response includes completeness/failure metadata.
 
@@ -500,6 +501,18 @@ Every page needs:
 - Dashboard/link.
 - Safe mitigation/kill switch.
 - Escalation.
+
+### Burn-rate alerts (30-day SLO window)
+
+Burn rate = observed error ratio ÷ (1 − SLO); budget consumed = burn rate × alert window ÷ 720 h (generic/supplemental; Google SRE Workbook, “Alerting on SLOs,” 2018):
+
+| Action | Burn rate | Budget consumed | Long window | Short window |
+| --- | --- | --- | --- | --- |
+| Page | 14.4× | 2% | 1 h | 5 min |
+| Page | 6× | 5% | 6 h | 30 min |
+| Ticket | 1× | 10% | 3 days | 6 h |
+
+Alert only when both the long and the short window exceed the rate: the long window proves significance, and the short window resets the alert soon after recovery. For a 99.9% SLO, the error-ratio thresholds are 1.44%, 0.6%, and 0.1%.
 
 ---
 

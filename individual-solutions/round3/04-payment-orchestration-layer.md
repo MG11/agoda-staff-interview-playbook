@@ -14,13 +14,13 @@ The key clarification: independent processors, banks, and tax systems cannot par
 
 ## 2. Functional requirements
 
-- Create payment intent and calculate versioned split.
+- Create payment intent and calculate versioned split with a locked FX quote.
 - Authorize/capture customer funds.
 - Record balanced platform ledger.
 - Accrue merchant/tax/platform liabilities.
-- Settle/payout parties.
-- Void/refund/reverse and reconcile.
-- Expose processing, failed, and manual-review states.
+- Settle/payout parties after KYC and sanctions screening.
+- Void/refund/reverse, handle disputes/chargebacks and clawbacks, and reconcile.
+- Expose processing/failed status and review holds.
 
 ## 3. Nonfunctional requirements
 
@@ -45,15 +45,26 @@ Ledger and reconciliation storage must be partitioned and lifecycle-managed.
 ## 5. Entities/state
 
 ```text
-payment_intent, payment_attempt, split_plan(version),
-ledger_account, journal, ledger_entry,
+payment_intent, payment_operation, split_plan(version), fx_quote,
+ledger_account, journal, ledger_entry, dispute,
 settlement_instruction, payout, refund, outbox, provider_event
 ```
 
+Three separate things, not one state machine:
+
 ```text
-REQUIRES_ACTION -> PROCESSING -> AUTHORIZED -> CAPTURED
-PROCESSING -> UNKNOWN -> resolved by query/webhook/reconciliation
+money facts: INITIATED -> AUTHORIZED -> CAPTURED -> PARTIALLY_REFUNDED -> REFUNDED
+pre-money terminals: DECLINED | VOIDED | AUTH_EXPIRED; FAILED only before money moves
+operation: payment_operation(type AUTHORIZE|CAPTURE|VOID|REFUND, amount,
+           idempotency_key, provider_ref, status PENDING|SUCCEEDED|FAILED|UNKNOWN)
+hold: review_hold + reason (orthogonal flag, not a state)
 ```
+
+- After capture, only refunds and chargebacks change the money state. Each attempt has its own provider idempotency key; `UNKNOWN` is resolved by query of the known provider reference, webhook, or reconciliation.
+- Workflow-visible `CAPTURE_PENDING | CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN` derive from the latest capture operation; money facts stay monotonic.
+- 3DS `REQUIRES_ACTION` is a `PENDING` authorize operation with an expiry; abandonment or cancellation fails that operation, and no money moved.
+- Store `auth_expires_at` per authorization: prefer the PSP value (e.g., Stripe `payment_method_details.card.capture_before`; Stripe docs, retrieved December 3, 2026), else a conservative table owned by Payments Ops.
+- Invariants: `Σcaptured ≤ authorized`; `Σrefunded ≤ Σcaptured` (with disputes, `Σrefunded + Σcharged_back ≤ Σcaptured`).
 
 Money uses integer minor units plus currency; entries in a journal balance to zero per currency.
 
@@ -76,6 +87,8 @@ Mutating responses include resource version and stable operation identity.
 - Unique provider event ID and provider operation reference.
 - Ledger primary `(account_id, sequence)`; journal ID immutable.
 - Work index `(state, next_retry_at)`.
+- Expiry scanner index `(status, auth_expires_at)`: capture or reauthorize with a safety margin; alert on near-expiry backlog.
+- `dispute` unique provider dispute ID; index `(status, evidence_due_at)`.
 - Outbox committed with state/ledger transaction.
 
 ## 8. Architecture
@@ -98,7 +111,7 @@ flowchart LR
 ## 9. Components
 
 - Orchestrator persists each step and stable external idempotency key.
-- Provider adapters normalize APIs/statuses.
+- Provider adapters normalize APIs/statuses and classify declines as soft or hard.
 - Ledger records economic facts, not provider claims alone.
 - Settlement batches independent liabilities after captured funds.
 - Reconciliation compares provider/bank statements to internal records.
@@ -141,10 +154,12 @@ On timeout after send, store `UNKNOWN`; query the same provider reference before
 ## 13. Failures
 
 - PSP timeout: unknown, lookup/webhook/reconciliation.
+- Decline: soft (insufficient funds, issuer unavailable) vs hard (lost/stolen card, closed account, "do not retry"). Retry only soft declines, with backoff and within network reattempt rules such as Mastercard Merchant Advice Codes (generic/supplemental); a hard decline needs a new payment method.
+- Capture fails or authorization expires: retry with the same key or reauthorize (new operation, own key); otherwise request a new payment method before a deadline, else void and cancel. No liabilities accrue before `CAPTURED`.
 - Tax unavailable: use approved versioned quote policy or keep pending; never invent tax.
 - Capture succeeds, DB response lost: stable key and provider reference recover result.
 - One payout fails: retain liability and retry that instruction; do not reverse unrelated parties automatically.
-- Refund exceeds captured amount: atomic ledger/payment guard.
+- Refund exceeds captured amount: atomic ledger/payment guard `Σrefunded ≤ Σcaptured`.
 - Provider webhook duplicate/out of order: signed event, unique ID, transition guard.
 
 ## 14. Consistency/availability
@@ -153,20 +168,32 @@ On timeout after send, store `UNKNOWN`; query the same provider reference before
 - Saga across external systems; no false claim of global atomicity.
 - Customer-visible outcome can be atomic logically—confirmed only when required pay-in conditions hold—while downstream settlement is eventual.
 - During ambiguity expose `PROCESSING`, not failed.
+- RPO/RTO: payment state, ledger, and outbox RPO ≈ 0 via synchronous/quorum replication, RTO in minutes; routing/config caches are rebuildable (no RPO).
 
 ## 15. Trade-offs
 
-Authorization then capture reduces irreversible partial outcomes but adds latency and expiry. Central orchestration improves audit/repair but must not become the owner of provider/domain secrets. Splits recorded as liabilities decouple customer payment success from slower multi-party payouts.
+Authorization then capture reduces irreversible partial outcomes but adds latency and expiry; capture on merchant fulfillment/confirmation versus immediate sale is a per-merchant capture policy owned by Payments with Product (Finance signs off). Central orchestration improves audit/repair but must not become the owner of provider/domain secrets. Splits recorded as liabilities decouple customer payment success from slower multi-party payouts.
+
+## Disputes, payee balances, FX, and compliance
+
+- **Chargebacks:** `dispute(OPEN -> EVIDENCE_SUBMITTED -> WON | LOST)` with `evidence_due_at`. PSPs typically debit the amount plus a fee when the dispute opens (generic/supplemental): post a reversal journal and re-credit if won. Block refunds on a disputed payment (double-loss risk); the contract decides whether the loss hits the merchant/vendor payable or the platform.
+- **Negative balances/clawback:** a dispute or refund after payout can make a payee balance negative. Net it against future payouts, keep rolling reserves for risky payees, never pay out below the reserve, escalate aged negatives to invoicing/collections, and write off uncollectible amounts to a loss account with Finance approval.
+- **FX locking:** lock `fx_quote(fx_rate_id, as_of, expires_at)` at confirmation; store presentment and settlement amounts and post settlement-rate differences to an FX-difference account. Use ISO 4217 minor-unit exponents (JPY 0, USD 2, KWD 3), an explicit rounding mode, and deterministic remainder allocation so split legs sum exactly; make the refund FX policy explicit.
+- **KYC/AML/sanctions:** KYC/KYB before a payee's first payout; sanctions screening at onboarding, on list updates, and before each payout; AML transaction monitoring. A hit sets `review_hold` and opens a case (generic controls; obligations vary by jurisdiction and Compliance owns them).
+- **Migration/rollback:** pin `split_plan` and routing-policy versions per payment; move merchant cohorts after shadow-computed splits match production; roll back by reverting the default version while in-flight payments keep theirs.
+- **Decision rights:** Payments owns capture policy, routing, and retries; Risk owns holds and fraud thresholds; Finance owns reconciliation, settlement, reserves, and accounting sign-off; Legal/Compliance owns KYC/AML, sanctions, and consent; Product owns UX and disclosure.
 
 ## Security/testing/metrics
 
-Tokenize cards; isolate PCI zone; encrypt secrets/PII; signed webhooks; maker-checker for manual adjustment; immutable audit. Test crash/timeouts at every boundary, duplicate operations/webhooks, partial payout/refund, FX rounding, unbalanced journal rejection, provider outage, and statement mismatch. Monitor success/decline/unknown, duplicate suppression, unbalanced journal count (must be zero), reconciliation breaks, payout/refund age, and provider/currency exposure.
+Tokenize cards; isolate PCI zone; encrypt secrets/PII; signed webhooks; maker-checker for manual adjustment; immutable audit. Test crash/timeouts at every boundary, duplicate operations/webhooks, partial payout/refund, dispute after payout, sanctions hit before payout, FX rounding, unbalanced journal rejection, provider outage, and statement mismatch. Monitor success/soft-decline/hard-decline/unknown, duplicate suppression, unbalanced journal count (must be zero), near-expiry authorizations, dispute rate and negative-balance age, reconciliation breaks, payout/refund age, and provider/currency exposure.
 
 ## Follow-ups
 
 **Can it be one atomic transaction?** No; use local transactions, idempotent external commands, state machine, compensation, and reconciliation.  
 **Exactly once?** Exactly-once financial effect through stable IDs and uniqueness, despite at-least-once delivery.  
 **Why a ledger?** Payment status alone cannot represent balances, splits, reversals, or audit.
+
+**Interviewer checkpoint:** After clarifying, pause: "Is this one customer charge with internal ledger splits, or must each party be charged or paid out separately—and who bears chargeback losses after payout?"
 
 ## Spoken close
 

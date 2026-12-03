@@ -18,7 +18,7 @@ The design changes completely based on:
 
 Assume a Dynamo-style, highly available point-key store:
 
-- `GET`, `PUT`, `DELETE`, optional TTL and conditional version.
+- `get`, `put`, `delete` with causal context and optional TTL; strict CAS (`if_version`) only in a consensus-backed keyspace.
 - Values up to 1 MB; typical 1 KB.
 - 1 million peak operations/second, 80% reads.
 - 10 PB logical data.
@@ -33,26 +33,33 @@ State:
 
 ## 2. API
 
+Causal-context API, following Dynamo (SOSP 2007) §4.1:
+
 ```text
-GET(key, consistency=ONE|QUORUM) -> value, version, metadata
+get(key, consistency) -> {values[], context}
+    # >1 value = siblings (concurrent versions); context covers all of them
 
-PUT(key, value, ttl?, consistency=ONE|QUORUM)
-    -> new_version
+put(key, value, context?, ttl?, consistency) -> {context}
+    # context from a get: the write supersedes exactly the versions it covers
+    # no context: concurrent with existing versions -> adds a sibling
+    #   (overwrites only if the keyspace explicitly declares LWW)
 
-DELETE(key, consistency=...)
-    -> tombstone_version
+delete(key, context?) -> {context}
+    # writes a tombstone; same context and consistency rules as put
 
-CAS(key, expected_version, value, ttl?)
-    -> new_version | conflict
-    # available only in a linearizable/consensus-backed keyspace
+consistency = ONE | QUORUM | LOCAL_QUORUM | EACH_QUORUM
+
+# consensus-backed keyspaces only; AP keyspaces reject if_version:
+put(key, value, if_version, ttl?) -> new_version | CONFLICT    # strict CAS
 ```
 
 Constraints:
 
 - Key and value size limits.
 - Request deadline and idempotency/request ID.
-- Compare-and-set is routed to a leader/consensus shard; it is not offered with AP `ONE|QUORUM` semantics.
-- Returned version token is opaque.
+- Read-modify-write is `get` → merge siblings → `put` with the returned context, which resolves exactly the siblings it saw.
+- Strict CAS (`if_version`) is routed to a leader/consensus shard; no AP consistency level emulates it.
+- `context` and `if_version` are opaque tokens.
 - Batch endpoint is bounded and does not imply atomicity across keys.
 
 ## 3. Capacity
@@ -61,14 +68,18 @@ At 1 million ops/sec and 1 KB average payload:
 
 ```text
 logical data transfer ≈ 1 GB/sec before replication/protocol
-writes = 200,000/sec
-with replication factor 3 ≈ 600,000 replica writes/sec
+writes = 200,000/sec × N=3 (sent to all replicas, acknowledged at W=2) = 600,000 replica writes/sec
+reads  = 800,000/sec × R=2 = 1,600,000 replica reads/sec
+total  = 2.2M replica operations/sec, excluding read repair, hinted handoff, and anti-entropy
 ```
 
 At 10 PB logical and RF=3:
 
 ```text
-~30 PB raw replica data before compaction/metadata/headroom
+10 PB logical ≈ 10 trillion 1 KB items (or fewer, larger values)
+× RF=3 ≈ 30 PB replicated, before compaction/metadata overhead
+provisioned raw at 50–70% target utilization = 30/0.7 ≈ 43 PB to 30/0.5 = 60 PB
+example: 16 TB usable per node (illustrative assumption) ≈ 2,700–3,750 storage nodes
 ```
 
 Plan for:
@@ -76,6 +87,8 @@ Plan for:
 - 50–70% disk utilization to preserve compaction/recovery headroom.
 - Network for replication and repair.
 - Rebuild bandwidth as a first-class capacity constraint.
+- Node count is storage-bound: 2.2M replica ops/sec ÷ 2,700–3,750 nodes ≈ 600–800 replica ops/sec per node.
+- Figures are for one region (N=3 across AZs); a full DR region doubles storage.
 
 ## 4. Partitioning
 
@@ -119,6 +132,11 @@ For `N=3`:
 - `W=1`, `R=1` gives lowest latency and highest operation availability, but the weakest consistency/durability guarantees; stale reads and lost acknowledged writes after failures are possible.
 - `W=3` improves replica durability at higher tail latency/lower availability.
 
+Multi-region levels (Cassandra naming):
+
+- `LOCAL_QUORUM`: quorum in the coordinator's region only. In-region latency, but other regions converge asynchronously: a region loss can drop acknowledged writes not yet shipped (RPO = cross-region lag), and a read in another region may miss them.
+- `EACH_QUORUM` (writes): quorum in every region before the ack. Region-loss RPO ≈ 0, but every write pays the slowest region's RTT and fails while any region is unreachable.
+
 `R + W > N` alone does not magically give linearizability if:
 
 - Concurrent writes conflict.
@@ -137,11 +155,12 @@ Options:
 - Simple and compact.
 - Wall clocks can skew and silently lose writes.
 - Acceptable only where business semantics tolerate it and timestamps use a controlled hybrid logical clock/defined tie-breaker.
+- The keyspace must declare LWW explicitly; only then does a context-less `put` overwrite instead of adding a sibling.
 
 ### Vector clocks/version vectors
 
 - Detect concurrent versions.
-- Read may return siblings for client/application merge.
+- `get` returns all concurrent versions as siblings plus one context; the client merges and `put`s with that context, superseding exactly the siblings it saw. A `put` without context is concurrent and adds a sibling.
 - Metadata grows; pruning is needed.
 
 ### CRDT
@@ -151,11 +170,11 @@ Options:
 
 ### Compare-and-set
 
-- Client supplies expected opaque version.
+- Client supplies `if_version` (opaque).
 - One version wins at the key's serialization boundary.
 - For strict CAS/linearizability, use a leader/consensus shard rather than AP multi-leader writes.
 
-For a general eventual store, return siblings or apply a declared deterministic merge policy. Never silently imply all values can be safely merged.
+For a general eventual store, return siblings with their context, or apply a merge policy the keyspace declares (LWW or a CRDT type). Never silently imply all values can be safely merged.
 
 ## 8. Write flow
 
@@ -167,7 +186,7 @@ sequenceDiagram
     participant B as Replica B
     participant D as Replica C
 
-    C->>K: PUT key/value/version
+    C->>K: PUT key/value/context
     K->>A: WAL + memtable
     K->>B: Replicate
     K->>D: Replicate
@@ -179,12 +198,14 @@ sequenceDiagram
 
 1. Client/coordinator hashes key and locates replicas.
 2. Validate size/auth/quota.
-3. Assign version/request identity.
+3. Derive the new version from the client's context (the coordinator increments its own version-vector entry) and attach the request ID; no context means a concurrent sibling unless the keyspace is LWW.
 4. Append to write-ahead log.
 5. Update in-memory memtable.
 6. Replicate to `N` owners.
 7. Acknowledge after required `W`.
 8. Flush immutable SSTables and compact in background.
+
+Ack durability: each replica acks only after its WAL `fsync`; group commit (one fsync per ~1–2 ms batch) amortizes the fsync, so durability costs latency, not throughput, and leaves no loss window. If replicas ack before the flush (e.g., Cassandra's default `commitlog_sync: periodic` with a 10 s `commitlog_sync_period`, per Apache Cassandra `conf/cassandra.yaml`, retrieved December 3, 2026), a correlated crash of the acking replicas loses up to that window, so the flush window defines RPO.
 
 If a replica is down:
 
@@ -199,7 +220,7 @@ Sloppy quorum improves availability but weakens immediate consistency and consum
 1. Locate replicas.
 2. Read from `R` replicas, optionally hedging after a delay.
 3. Compare versions.
-4. Return resolved value/siblings.
+4. Return `{values[], context}`: one value if a version dominates, otherwise siblings, with a context covering all of them.
 5. Perform read repair for stale replicas asynchronously or synchronously when cheap.
 
 Avoid immediate hedging to every replica because it triples normal load. Hedge only after a percentile threshold and enforce a retry budget.
@@ -226,7 +247,7 @@ For read-heavy, update-in-place/B-tree storage may be a valid alternative. Expla
 
 ## 11. Deletion and TTL
 
-Delete writes a versioned tombstone, not immediate physical removal.
+`delete(key, context?)` writes a versioned tombstone, not immediate physical removal. With context, the tombstone supersedes exactly the versions the client saw, so a concurrent `put` it did not see survives as a sibling; without context, it is concurrent with every existing version and removes them only in an LWW keyspace.
 
 - Replicate tombstones.
 - Retain through the maximum repair/anti-entropy window.
@@ -301,11 +322,20 @@ Generic random salting breaks point reads unless the application knows how to fa
 | One replica/node down | Quorum continues if enough replicas; hints/repair restore it. |
 | AZ down | Replica placement across AZs preserves quorum if configured. |
 | Network partition | AP mode accepts writes on available/sloppy quorum and may create conflicts; CP mode rejects minority writes. |
-| Coordinator dies after some replicas write | Client may see timeout; retry with same request ID/version policy; read resolves partial write. |
+| Coordinator dies after some replicas write | Client may see timeout; retry with same request ID and context; read resolves partial write. |
 | Disk corruption | Checksums detect; repair from healthy replica. |
 | Compaction overload | Throttle background work/writes, add capacity, preserve latency SLO. |
 | Rebalance during traffic | Stream with rate limits and dual/epoch-aware routing; fenced ownership cutover. |
 | Entire region loss | Promote DR region under declared RPO/RTO; asynchronous replication may lose latest writes. |
+
+RPO/RTO by keyspace class (assumes acks after WAL `fsync`; if replicas ack before the flush, add the flush window to RPO):
+
+| Class | RPO | RTO |
+| --- | --- | --- |
+| CP keyspace for invariants (inventory, balances, uniqueness) | ≈ 0 for node/AZ loss (majority commit across AZs); ≈ 0 for region loss only with cross-region consensus | Seconds (leader election plus client retry); minutes if a DR region must be promoted |
+| AP keyspace, `LOCAL_QUORUM` + async cross-region | 0 for node/AZ loss; cross-region lag for region loss | Seconds in-region; minutes to promote and fence a DR region |
+| AP keyspace, `EACH_QUORUM` writes | ≈ 0 for region loss | Seconds, but writes fail while any region is unreachable |
+| Cache-like keyspace | None: rebuildable from the source of truth | Cache warm-up |
 
 ## 17. CAP and consistency answer
 
@@ -322,13 +352,16 @@ Useful concise answer:
 
 ## 18. CP variant
 
-If linearizable `GET/PUT/CAS` is required:
+If linearizable `get`/`put`/CAS (`if_version`) is required:
 
 - Partition key space into many shards.
 - Each shard is a Raft/Paxos replication group with one leader.
 - Writes go through quorum log commit.
-- Linearizable reads use leader/read-index or quorum.
-- Reconfiguration changes one group at a time.
+- Linearizable reads (Ongaro's 2014 Raft dissertation, ch. 6):
+  - **ReadIndex:** the leader records its commit index as `readIndex`, confirms it is still leader for the current term with a heartbeat round to a quorum, waits until `lastApplied ≥ readIndex`, then serves locally (a new leader first commits a no-op entry of its term). One round trip, no log write.
+  - **Lease reads:** skip that round trip by trusting a leader lease renewed by quorum heartbeats; safe only with bounded clock drift, because a paused or drifting leader can serve stale data.
+  - **Leaderless quorum reads:** `R + W > N` is not linearizable because of sloppy quorums, LWW clock skew, and partial writes. Strict quorums plus ABD-style write-back (the reader writes the newest value back to a write quorum before returning; writers first read the highest version from a quorum) make a read/write register linearizable, but still give no CAS; CAS requires consensus.
+- Reconfiguration changes one group at a time. Within a group, change membership by joint consensus (`C_old,new` needs majorities of both configurations) or one server at a time, never by switching every node at once: two disjoint majorities could elect two leaders (Ongaro's 2014 Raft dissertation, ch. 4).
 - Minority partition becomes unavailable for writes.
 - Cross-shard transactions require a coordinator/2PC and are expensive; avoid or constrain them.
 
@@ -346,7 +379,7 @@ This resembles systems such as etcd/Spanner-like shard groups conceptually, depe
 
 ## 20. Tests
 
-- Property test version/conflict merge.
+- Property test context/sibling semantics: a concurrent or context-less `put` adds a sibling; a merged `put` with the returned context resolves exactly those siblings.
 - Duplicate/reordered writes.
 - Node/AZ loss during quorum write.
 - Coordinator timeout after partial replication.

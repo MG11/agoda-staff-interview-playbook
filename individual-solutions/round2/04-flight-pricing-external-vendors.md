@@ -34,6 +34,14 @@ Assume 20,000 peak quote requests/sec and 4 KB response:
 egress ≈ 80 MB/sec before overhead
 ```
 
+Quote store (assumptions: 15-minute validity, every request persists a quote, peak sustained for a whole TTL, 1–4 KB per stored quote; an upper bound):
+
+```text
+live quotes ≈ 20,000/s × 900 s TTL = 18M
+live data   ≈ 18M × 1–4 KB ≈ 18–72 GB (× RF if replicated: RF=3 → 54–216 GB)
+writes      ≈ 20,000 quotes/s, each with its idempotency record in the same transaction
+```
+
 Stateless evaluation is horizontally scalable; remote rule lookup per quote is not.
 
 ## 5. Entities
@@ -54,14 +62,21 @@ Authorization: Bearer <partner token>
 Idempotency-Key: ...
 ```
 
-Request references a server offer plus market, passengers, currency, and signed minimal eligibility context. Response includes `quote_id`, integer-minor-unit total, breakdown, policy version, and `valid_until`.
+Request references a server offer plus market, passengers, currency, and signed minimal eligibility context. Response includes `quote_id`, integer-minor-unit total, breakdown, policy version, and `valid_until`. Minor units use ISO 4217 exponents (JPY 0, USD 2, KWD 3): `85342` minor units is USD 853.42, JPY 85,342, or KWD 85.342.
 
-Use `409` for conflicting idempotency/stale offer, `422` no valid price, `429` quota, and explicit `503` when required tax/eligibility data is unavailable.
+Idempotency follows `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard). Scope the key by `partner_id` and bind it to a canonical request hash before any offer/tax/FX call:
+
+- `400 IDEMPOTENCY_KEY_MISSING`: required key absent.
+- `422 IDEMPOTENCY_KEY_REUSED`: same key, different request hash.
+- `409 REQUEST_IN_PROGRESS` + `Retry-After`: the original is still running.
+- Same key and payload after completion: replay the stored original response.
+
+Domain errors are separately coded problem+json (`type`, `code`): `409 OFFER_STALE`, `422 NO_VALID_PRICE`; also `429` quota and explicit `503` when required tax/eligibility data is unavailable. Clients branch on `code`, never on the HTTP status alone.
 
 ## 7. Database and indexes
 
 - Immutable quote store in strongly consistent relational/KV storage.
-- Unique `(partner_id, idempotency_key)`.
+- Unique `(partner_id, idempotency_key)` storing `request_hash`, status, and the original response.
 - Quote lookup by ID and offer/expiry.
 - Immutable rule registry indexed by status/effective interval/market.
 - Audit store for policy changes and approvals.
@@ -112,6 +127,7 @@ sequenceDiagram
 - In-memory rules atomically swapped by version.
 - Partition quotes by quote/partner hash and time.
 - Regional serving with explicit policy versions.
+- Idempotency records live in the partner's home region (or one global strongly consistent store); a retry landing in another region is forwarded there or rejected with a retryable `503`, never executed twice.
 - Cache versioned offer/tax/FX facts; protect hot partner keys.
 
 ## 12. Caching and queues
@@ -125,7 +141,8 @@ sequenceDiagram
 
 - Rule artifact invalid: reject activation/keep prior version.
 - Tax/eligibility unavailable: explicit failure unless an approved fallback exists.
-- Offer changed: stale-offer `409/422`, reprice.
+- Offer changed before quoting: `409 OFFER_STALE`; re-search or reprice.
+- Price changed at booking revalidation: `PRICE_CHANGED` returns a new quote (`quote_id`, total, `valid_until`). Never auto-accept: the customer explicitly consents by resubmitting with the new `quote_id`, unless the honor-or-reprice policy (Product with Finance) absorbs a within-tolerance change.
 - Cache loss: reload versioned facts; correctness remains in sources.
 - Hot/expensive rules: constrain DSL complexity and pre-index candidates.
 
@@ -135,14 +152,24 @@ sequenceDiagram
 - Control-plane propagation may be eventual; version activation is explicit.
 - Quote persistence is strongly consistent/idempotent.
 - Prefer correctness over availability when required tax/eligibility is unknown.
+- RPO/RTO: quotes (bookings reference them) and idempotency records need RPO ≈ 0 via synchronous/quorum replication and RTO in minutes; compiled rules and tax/FX caches are rebuildable from the registry (no RPO), with RTO = warm-up.
 
 ## 15. Trade-offs
 
 A generic scripting engine is flexible but unsafe/slow. A constrained typed DSL is auditable and compilable. Partner-specific pricing is legitimate only when contract terms are explicit, authorized, and explainable—not hidden supplier branches.
 
+Quote state: a signed HMAC quote token (quote fields, `valid_until`, key ID `kid`) needs no lookup, but it cannot be revoked before expiry or made single-use, exposes its contents unless encrypted, and needs key rotation (accept old `kid`s during an overlap window). A TTL KV quote store costs a lookup and 18–72 GB of live state, but it is revocable, auditable, and enforces single use with a CAS on quote status at booking. Use the store for booking-critical quotes; a signed token only where revocation and single use are not required.
+
 ## Fairness and security
 
 Whitelist allowed attributes, exclude protected data unless approved, run distribution analysis, require dual approval for sensitive changes, sign offer/context references, minimize PII, and detect scraping. Fairness is a defined policy with measurable checks, not “same price for everyone.”
+
+## Price display rules (regulatory summary, not legal advice)
+
+- **US air:** 14 CFR 399.84 (US DOT) — the advertised fare is the entire price, including mandatory taxes and fees; optional services are opt-in. The DOT final rule of July 2, 2026 (91 FR 40368) restored the 2011 ancillary-fee standards after the Fifth Circuit vacated the 2024 rule.
+- **EU air:** Regulation (EC) 1008/2008 Article 23 — the final price includes all unavoidable, foreseeable taxes, charges, and fees; optional supplements are opt-in.
+- **US lodging (if the API also prices hotels or packages):** FTC Rule on Unfair or Deceptive Fees, 16 CFR Part 464 (published January 10, 2025, 90 FR 2066; effective May 12, 2025) — short-term lodging and live-event tickets display the total price including all mandatory fees.
+- **Contract consequence:** tag each breakdown line `mandatory` or `optional`; `total` includes every mandatory line, so partners can display a compliant all-in price. Set `personalized: true` when a personalization rule fired, so the partner can show the EU disclosure (CRD Article 6(1)(ea), inserted by Directive (EU) 2019/2161) for in-scope items such as hotels; flight-only quotes fall outside it because CRD Article 3(3)(k) excludes passenger transport services from Article 6. Legal/Compliance owns the per-market rules and text.
 
 ## Testing/metrics
 
@@ -153,6 +180,8 @@ Golden and property tests for rule order, rounding, boundaries, deterministic re
 **Why POST?** It creates a durable quote from structured/sensitive context.  
 **How ensure consistency?** Pin every input version in the quote.  
 **What if new rules fail to load?** Keep last known good data-plane version; control-plane outage must not stop pricing.
+
+**Interviewer checkpoint:** After the API contract, pause: "Is a quote a price guarantee until `valid_until` that we may need to revoke (quote store), or an estimate revalidated at booking (a signed token suffices)?"
 
 ## Spoken close
 

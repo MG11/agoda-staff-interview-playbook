@@ -9,7 +9,7 @@ Clarify data owner/freshness/tenant/volume
 -> target architecture and migration
 -> failure/recovery
 -> production testing/metrics
--> code review by severity
+-> code review by severity (protect 10–15 min)
 ```
 
 ## Round 3 order
@@ -38,6 +38,7 @@ Requirements/invariant
 - “There is no ACID transaction across this bank/supplier; the business outcome converges through a saga and reconciliation.”
 - “I am optimizing time to useful result, not time to the slowest supplier.”
 - “A regional failover needs fencing so two writers cannot sell the same inventory.”
+- “My default is X, measured by Y; Product/Payments/Finance owns the final policy.”
 
 ## Numbers to calculate quickly
 
@@ -48,6 +49,7 @@ Requirements/invariant
 10,000 TPS = 864 million/day
 QPS × fan-out × miss rate = downstream QPS
 records/day × bytes = raw daily storage
+burn 14.4× for 1 h = 2% of a 30-day error budget; 6× for 6 h = 5%; 1× for 3 days = 10%
 ```
 
 Say the peak multiplier and why it is reasonable. Round aggressively.
@@ -56,9 +58,11 @@ Say the peak multiplier and why it is reasonable. Round aggressively.
 
 - Safe read: `GET`.
 - Complex/async search resource: `POST /searches`, then `GET`.
-- Creation: `POST` + `Idempotency-Key`.
+- Creation: `POST` + `Idempotency-Key` bound to a canonical request hash before any external call.
+- Key errors: `400 IDEMPOTENCY_KEY_MISSING`, `422 IDEMPOTENCY_KEY_REUSED`, `409 REQUEST_IN_PROGRESS` (+ `Retry-After`); a completed same-key, same-body retry replays the stored response (aligned with `draft-ietf-httpapi-idempotency-key-header-09`, IETF Internet-Draft published November 21, 2026; a draft, not a standard).
+- Domain conflicts get their own problem+json `code` (e.g., `409 OFFER_STALE`); clients branch on `code`, never on the HTTP status alone.
 - Cancellation often creates an auditable resource: `POST /.../cancellations`.
-- Cursor pagination ordered by a unique indexed tuple.
+- Cursor pagination ordered by a unique indexed tuple; change feeds page by commit-ordered `feed_seq` with a closed `watermark_feed_seq`, and clients dedupe by `(booking_id, version)`.
 - Identity/tenant derived from authenticated principal.
 - Errors distinguish invalid, declined, retryable, rate-limited, and unknown.
 
@@ -69,8 +73,11 @@ deadline
 timeout
 typed retry with same identity
 backoff + jitter
-quota
-bulkhead
+token bucket = per-second smoothing only
+hard daily cap = atomic (supplier_id, billing_day) counter,
+  billing day in contract timezone; reserve -> commit/release,
+  leased chunks, reconcile with supplier usage, revalidation slice
+concurrency cap (bulkhead)
 circuit breaker
 bounded queue
 partial/stale policy
@@ -104,6 +111,7 @@ AVAILABLE -> HELD -> CONFIRMED
 - Never hold DB lock during payment.
 - Idempotency on booking and downstream call.
 - Unknown supplier/payment state plus reconciliation.
+- Tickets: confirm only after capture succeeds (or use an immediate sale); capture unknown -> seat stays `PAYMENT_UNKNOWN`, hold extended, reconcile; capture failed -> void and release; `PAYMENT_PENDING` has `payment_deadline_at` + scanner.
 
 ## Payment invariant
 
@@ -112,14 +120,22 @@ AVAILABLE -> HELD -> CONFIRMED
 - Timeout after send = unknown.
 - Webhook inbox deduplication.
 - Conditional state transitions.
+- Money state is monotonic: `INITIATED → AUTHORIZED → CAPTURED → PARTIALLY_REFUNDED → REFUNDED`; pre-money terminals `DECLINED`, `VOIDED`, `AUTH_EXPIRED`; `FAILED` only before money moves; after capture only refunds/chargebacks.
+- Operation attempts (`AUTHORIZE|CAPTURE|VOID|REFUND`, status `PENDING|SUCCEEDED|FAILED|UNKNOWN`) each have their own provider idempotency key; retries reuse it; `UNKNOWN` -> reconciliation. Review hold is an orthogonal flag.
+- Capture policy says when capture happens and who owns it (Payments with Product; Finance signs off).
+- Store `auth_expires_at` per authorization; prefer the PSP value (e.g., Stripe `payment_method_details.card.capture_before`; Stripe card-not-present: 7 days, except Visa MIT 4 days 18 hours; Stripe docs, retrieved December 3, 2026), else a conservative table owned by Payments Ops. A scanner on `(status, auth_expires_at)` captures or reauthorizes with margin and alerts on near-expiry backlog.
+- Capture status, derived from the latest capture attempt: `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`; unknown is reconciled by provider ID; `Σcaptured ≤ authorized`, `Σrefunded ≤ Σcaptured`.
+- Capture failure: retry soft declines/resolve unknown -> reauthorize if expired -> new payment method before a deadline -> cancel, release, notify -> manual review if high value.
+- Hotel pay later: no months-long authorization; store the credential with consent (CIT), charge by MIT before the free-cancellation deadline, with a defined failure policy.
 - Balanced immutable ledger.
-- Operational + transaction + settlement reconciliation.
+- Operational + transaction + settlement reconciliation (ledger ↔ PSP settlement report ↔ bank).
 
 ## Event-driven correctness
 
 - State and outbox written in one local transaction.
 - Consumer inbox/dedup or idempotent version update.
 - Event ID, aggregate ID, version, causation/correlation.
+- Feeds and batch cutoffs use a commit-ordered position (`feed_seq` from CDC, or `read_committed` Kafka offsets), never an insert-time sequence.
 - DLQ is not resolution; alert, repair, replay.
 - Tombstones for deletion.
 - Rebuild and reconciliation tested.
@@ -132,6 +148,22 @@ AVAILABLE -> HELD -> CONFIRMED
 4. Can one operation cross shards?
 5. How is ownership moved/fenced?
 6. How long does rebuild take?
+7. What RPO/RTO does each data class need? Bookings/payments/ledger: RPO ≈ 0 via synchronous/quorum replication, RTO in minutes; search/offer caches: rebuildable (no RPO), RTO = warm-up.
+
+## Distributed KV checklist
+
+```text
+get(key, consistency) -> {values[], context}   more than one value = siblings
+put(key, value, context?, ttl?, consistency)   no context -> sibling; LWW only if declared
+delete(key, context?) -> tombstone
+context = vector clock; the client or a declared merge resolves siblings
+R + W > N is not automatically linearizable: sloppy quorum, LWW clock skew, partial writes
+hinted handoff covers short outages; read repair fixes divergence seen on reads
+Merkle-tree anti-entropy repairs the rest
+tombstones: Cassandra gc_grace_seconds default 864000 s = 10 days;
+  repair must finish within it or deletes may resurrect
+CAS / if_version only through consensus (Raft groups)
+```
 
 ## Testing answer in one breath
 
@@ -165,6 +197,11 @@ line/observation -> impact -> minimal fix -> test
 - “Active-active” without conflict/consensus/fencing.
 - Waiting for all 200 suppliers.
 - Listing tests without pass criteria, rollout, or recovery.
+- Paging a change feed by an insert-time ID (a lower ID can commit after the client's checkpoint).
+- “A token bucket enforces the supplier's daily quota.”
+- “`R + W > N`, so reads are linearizable.”
+- `CAPTURED -> FAILED` (money facts are monotonic; use refunds/chargebacks).
+- `409` for a reused key with a different body (that is `422`; for idempotency keys, `409` means still in progress).
 
 ## If time is running out
 

@@ -80,7 +80,8 @@ flowchart LR
     Normalize --> Cache
     Client --> Booking[Booking Workflow]
     Booking --> Suppliers
-    Booking --> Payment
+    Booking --> Payment["Payment Service (authorize/capture)"]
+    Payment --> PSP[Payment Provider]
     Booking --> BDB[(Booking DB + Outbox)]
 ```
 
@@ -91,6 +92,18 @@ flowchart LR
 - Connector strategy owns supplier protocol and failure policy.
 - Normalizer preserves provenance and comparable fare terms.
 - Booking workflow owns durable state/idempotency.
+- Payment service authorizes before supplier confirmation and captures only after confirmation/ticketing, with one provider idempotency key per operation; Payments with Product own the capture policy.
+
+Dedup keys:
+
+```text
+physical_key  = per segment: operating carrier + flight, airports, scheduled UTC departure
+itinerary_key = per segment: marketing carrier + flight, operating carrier, airports, scheduled UTC times
+offer_key     = itinerary_key + booking class/fare basis + baggage/change/refund
+                + passenger mix + currency/POS
+```
+
+The same `offer_key` from two suppliers (e.g., GDS and airline NDC) is a duplicate: keep one group with supplier alternatives and provenance. Codeshares share a `physical_key` but differ in marketing carrier/flight, so they stay distinct offers grouped under one physical flight and labeled “operated by …”. Different fare basis means different rules, so not a duplicate; NDC offers may lack a fare basis, so compare normalized brand/terms instead.
 
 ## 10. Critical flows
 
@@ -100,12 +113,16 @@ sequenceDiagram
     participant A as Aggregator
     participant S as Suppliers
     participant B as Booking
+    participant P as Payment
     C->>A: Search
     A->>S: Parallel selected calls
     S-->>A: Partial offers
     A-->>C: Ranked snapshot + cursor
     C->>B: Book selected offer
-    B->>S: Reprice / hold / confirm
+    B->>S: Reprice / hold
+    B->>P: Authorize
+    B->>S: Confirm / ticket
+    B->>P: Capture after confirmation
     B-->>C: Confirmed or Processing
 ```
 
@@ -133,6 +150,7 @@ sequenceDiagram
 - Duplicate result events: event identity/version.
 - Booking timeout: unknown state and supplier status lookup.
 - Payment success/supplier failure: void/refund compensation.
+- Capture fails after ticketing: retry soft declines with the same idempotency key (reconcile unknowns), reauthorize if expired, else request a new payment method before a deadline; only then cancel/void the ticket (penalty possible), release, and notify; high value → manual review.
 
 ## 14. Consistency/availability
 
@@ -140,6 +158,7 @@ sequenceDiagram
 - Supplier owns authoritative external inventory.
 - Booking state/idempotency is strongly consistent locally.
 - Outbox and reconciliation converge external effects.
+- RPO/RTO: bookings and payments need RPO ≈ 0 (synchronous/quorum replication) and RTO in minutes; search caches and results are rebuildable (no RPO; RTO = warm-up).
 
 ## 15. Trade-offs
 
@@ -147,13 +166,17 @@ Synchronous parallel fan-out is simpler for few suppliers; durable async session
 
 ## Security/testing/metrics
 
-OAuth/mTLS for partners, scopes, bot/rate protection, secret rotation, PII minimization. Test connector contracts, dedup, pagination version, stampede, supplier outage, booking retries, timeout-after-send, and reconciliation. Track time to first/useful result, cache hit, calls/search, supplier p99/error, booking reprice mismatch, success, duplicates, and unknown-state age.
+OAuth/mTLS for partners, scopes, bot/rate protection, secret rotation, PII minimization. Test connector contracts, dedup (codeshares, one fare via two suppliers), pagination version, stampede, supplier outage, booking retries, timeout-after-send, and reconciliation. Track time to first/useful result, cache hit, calls/search, supplier p99/error, booking reprice mismatch, success, duplicates, and unknown-state age.
+
+**Migration/rollback:** improve the existing aggregator incrementally: new dedup keys, planner, and connectors ship behind flags; replay recorded supplier responses offline and compare result sets (no extra paid calls or bookings); canary by market; expand/contract booking-schema changes; roll back by flag.
 
 ## Follow-ups
 
-**How deduplicate?** Ordered segments plus comparable cabin/fare/baggage/change/refund/passenger/currency terms.  
+**How deduplicate?** Match on `offer_key`: marketing and operating carrier/flight per segment, fare basis/terms, passengers, currency. Codeshares share a `physical_key` but stay distinct offers.\
 **How reduce calls?** Cache, coalescing, feeds, planner waves, adaptive refresh.  
 **How prevent duplicate booking?** Local and supplier idempotency plus status lookup after ambiguity.
+
+**Interviewer checkpoint:** After reviewing the existing aggregator, pause: "Is the bigger pain today supplier-call cost and search latency, or booking correctness such as duplicates and unknown outcomes? I will go deep on that path first."
 
 ## Spoken close
 

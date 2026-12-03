@@ -2,6 +2,8 @@
 
 Audit date: 2026-11-29
 
+Update: 2026-12-03 — the dated updates below record authenticated Hello Interview audit findings for sources 15 and 18.
+
 The 19 unique URLs from the supplied question bank were opened through the user-authorized Copilot Browser integration connected to Chrome. All 19 exposed readable main post or question text. Temporary tabs were closed afterward.
 
 This audit summarizes the rendered pages rather than reproducing copyrighted or gated text. “Full” means the main prompt/post was readable, not that every collapsed comment or worked solution was inspected.
@@ -10,7 +12,8 @@ This audit summarizes the rendered pages rather than reproducing copyrighted or 
 
 - The original HTTP form of source 1 failed; its HTTPS version loaded.
 - The two most detailed current reports clearly distinguish a **Round 2 platform/review** round from a **Round 3 architecture** round.
-- The Hello Interview ticket-booking and daily-batch-payment pages did not visibly list Agoda in the rendered company list. Their `company=Agoda` query parameter alone is not independent attribution.
+- On November 29, 2026, the Hello Interview ticket-booking and daily-batch-payment pages did not visibly list Agoda in the rendered company list. Their `company=Agoda` query parameter alone is not independent attribution.
+  - **Update (December 3, 2026):** An authenticated browser audit found the ticket-booking question in the Agoda-filtered catalog; its detail timeline visibly lists Agoda Staff reports from late July and late June 2026, so the Agoda association is visible, though the exact round is unspecified (the concert flash-sale variant is also reported in LeetCode post 7082771). The catalog also includes the daily-batch question, whose timeline lists an Agoda Staff report from late November 2025; that report describes a 10M-DAU payment gateway, not the generic 10k-TPS daily-batch specification (confidence: medium for the page association, limited for the exact constraints). These are community reports, not official Agoda confirmation.
 - The 2021 **distributed key-value store** was Round 3, but **movie-seat booking** appeared later in a development-manager round, not Round 3.
 - The 2025 **hotel inventory** problem appeared in the platform round; that report’s Round 3 was culture fit.
 - Several Hello Interview pages provide only the prompt and company association—no visible interview date, role, round, or numeric scale beyond what the prompt states.
@@ -147,7 +150,8 @@ This audit summarizes the rendered pages rather than reproducing copyrighted or 
 - **URL:** <https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda>
 - **Access:** Full prompt.
 - **Prompt:** Ticketmaster-like system with high traffic, seated and general-admission tickets, flash sales, limited inventory, and concurrency.
-- **Attribution caveat:** Agoda was not visible in the rendered company list; the URL query parameter alone is not independent evidence. Treat this as useful practice corroborated by the separately reported concert flash-sale question.
+- **Attribution caveat (November 29, 2026):** Agoda was not visible in the rendered company list; the URL query parameter alone is not independent evidence. Treat this as useful practice corroborated by the separately reported concert flash-sale question.
+- **Update (December 3, 2026):** The authenticated browser audit found this question in the Agoda-filtered catalog; its detail timeline visibly lists Agoda Staff reports from late July and late June 2026. The association is now visible, but the exact round is unspecified. Community reports, not official Agoda confirmation.
 
 ### 16. Order orchestration
 
@@ -170,7 +174,8 @@ This audit summarizes the rendered pages rather than reproducing copyrighted or 
 - **URL:** <https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda>
 - **Access:** Full prompt.
 - **Prompt:** External approval/denial, hold approved amounts, batch all transactions daily for final processing, and support 10,000 transactions/second.
-- **Attribution caveat:** Agoda was not visible in the rendered company list; the URL query parameter alone is not independent evidence.
+- **Attribution caveat (November 29, 2026):** Agoda was not visible in the rendered company list; the URL query parameter alone is not independent evidence.
+- **Update (December 3, 2026):** The authenticated browser audit found this question in the catalog; its timeline lists an Agoda Staff report from late November 2025, but that report describes a 10M-DAU payment gateway, not the generic 10k-TPS daily-batch specification. Confidence: medium for the page association, limited for the exact constraints. Community report, not official Agoda confirmation.
 
 ### 19. Distributed key-value store and movie-seat flow
 

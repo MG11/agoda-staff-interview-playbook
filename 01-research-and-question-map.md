@@ -108,7 +108,7 @@ Coverage check: **24 of 24 supplied Round 2/3 prompts are mapped below.** They o
 | Supplied prompt | Primary preparation file | Prompt-specific delta | Evidence |
 | --- | --- | --- | --- |
 | Flight search across 20–200 suppliers | `06-round3-flight-aggregation.md` | Incremental results, durable late responses, reconnect, connector recovery | User-supplied; public corroboration: source 10 |
-| Ticket booking / concert flash sale | `07-round3-booking-and-flash-sales.md` | Admission control, assigned seats versus general admission, hot events | Concert flash sale is directly reported in source 12; the separate ticket page is useful practice but did not visibly show Agoda attribution |
+| Ticket booking / concert flash sale | `07-round3-booking-and-flash-sales.md` | Admission control, assigned seats versus general admission, hot events | Concert flash sale is directly reported in source 12 (also LeetCode post 7082771). The separate Hello Interview ticket page showed no Agoda attribution in its rendered company list on November 29, 2026; the December 3, 2026 authenticated audit found it in the Agoda-filtered catalog, and its detail timeline lists Agoda Staff reports from late July and late June 2026 (round unspecified; community reports, not official Agoda confirmation) |
 | Movie-seat booking | `07-round3-booking-and-flash-sales.md` | Conditional seat claim and payment-to-confirmation flow | Reported in source 19, but in a later development-manager round rather than Round 3 |
 
 ### Round 3 — orchestration and payment family
@@ -118,7 +118,7 @@ Coverage check: **24 of 24 supplied Round 2/3 prompts are mapped below.** They o
 | Order orchestration service | `08-round3-payments-and-orchestration.md` | Inventory, payment, vendor, and communication saga | User-supplied |
 | Payment orchestration layer | `08-round3-payments-and-orchestration.md` | Multi-party splits and why external atomic transactions are not realistic | User-supplied |
 | Payment gateway for 10M DAU | `08-round3-payments-and-orchestration.md` | Provider routing, ledger, webhooks, reconciliation | User-supplied; public corroboration: source 11 |
-| Payment system with daily batches at 10k TPS | `08-round3-payments-and-orchestration.md` | Holds, cutoff, deterministic batch files, acknowledgment and repair | Prompt text verified; rendered company list did not visibly show Agoda, so target-round attribution remains unconfirmed |
+| Payment system with daily batches at 10k TPS | `08-round3-payments-and-orchestration.md` | Holds, cutoff, deterministic batch files, acknowledgment and repair | Prompt text verified; the rendered company list showed no Agoda attribution on November 29, 2026. The December 3, 2026 authenticated audit found it in the catalog, with a timeline listing a late-November-2025 Agoda Staff report, but that report describes a 10M-DAU payment gateway, not this 10k-TPS daily-batch specification (medium confidence for the association, limited for the exact constraints; community report, not official Agoda confirmation) |
 
 ### Round 3 — general architecture family
 

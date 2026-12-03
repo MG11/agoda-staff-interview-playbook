@@ -130,14 +130,20 @@ Impact:
 
 - Silent revenue loss.
 - No retry signal or operational alert.
-- A transient failure may be cached as legitimate emptiness.
+- The `catch` returns before `CACHE.put`, so a transient failure is not cached; it is returned as a false empty result. The cache-poisoning path is different: an unrecognized `vendor` falls through the `if/else if`, which has no `else`, so the empty `results` list is cached for the TTL as legitimate emptiness. Because the key also omits vendor, valid vendors with the same city and date then receive that empty entry.
 
 Minimum correction:
 
 - Catch typed transport/timeout/protocol exceptions.
+- Reject an unknown vendor with a typed error before any call or cache write; a connector registry (§5) removes the branch entirely.
 - Log/metric with request and supplier correlation.
 - Return a partial-result error or throw a domain exception.
 - Cache only validated successful responses; negative-cache genuine no-result briefly if desired.
+
+Test:
+
+- A supplier timeout yields a failure or partial signal, not `[]`.
+- An unknown vendor is rejected, and nothing is written to the cache.
 
 ### High: TTL unit bug
 
@@ -185,6 +191,8 @@ The code does not establish thread safety, capacity, eviction, or distributed be
 
 ## 5. Focused Java refactor shape
 
+Sketch only: it has not been compiled, and helper types such as `SearchKey`, `Deadline`, and `FanOutResult` are assumed.
+
 ```java
 public interface SupplierConnector {
     SupplierId id();
@@ -225,10 +233,15 @@ public final class SearchService {
         }
 
         // Orchestrate configured connectors in parallel with bounded concurrency.
-        // Preserve typed failures and return explicit completeness metadata.
-        List<Offer> offers = fetchAndNormalize(partner, query, deadline);
-        cache.put(key, List.copyOf(offers), clock.instant().plus(ttl));
-        return SearchResponse.fresh(offers);
+        // Invalid responses count as supplier failures; throw
+        // SearchUnavailableException if no supplier succeeds.
+        FanOutResult result = fetchAndNormalize(partner, query, deadline);
+        if (!result.complete()) {
+            // Partial results are returned with failure metadata, never cached.
+            return SearchResponse.partial(result.offers(), result.failedSuppliers());
+        }
+        cache.put(key, List.copyOf(result.offers()), clock.instant().plus(ttl));
+        return SearchResponse.fresh(result.offers());
     }
 }
 ```

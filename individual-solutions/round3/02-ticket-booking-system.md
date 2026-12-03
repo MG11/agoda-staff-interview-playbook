@@ -1,8 +1,8 @@
 # High-Traffic Ticket Booking System
 
-> **Prompt source:** [Hello Interview — Design a Ticket Booking System](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda). **Confirmed Agoda variant:** [LeetCode — Concert booking / flash sale](https://leetcode.com/discuss/interview-experience/7082771).
+> **Prompt source:** [Hello Interview — Design a Ticket Booking System](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda). **Directly reported Agoda variant:** [LeetCode — Concert booking / flash sale](https://leetcode.com/discuss/interview-experience/7082771).
 
-> **Evidence note:** This is retained because it was in the supplied question bank and is strong preparation for the directly reported Agoda concert flash-sale design. The rendered Hello Interview ticket page did not independently show Agoda in its visible company list.
+> **Evidence note (updated December 3, 2026):** Retained from the supplied question bank as preparation for the reported Agoda concert flash-sale design. A December 3, 2026 authenticated browser audit found this question in Hello Interview's Agoda-filtered catalog; its detail timeline visibly lists Agoda Staff reports from late July and late June 2026, so the Agoda association is visible, though the exact round is unspecified. The concert flash-sale variant is also reported in LeetCode post 7082771. These are community reports, not official Agoda confirmation.
 
 ## 1. Clarifying questions
 
@@ -14,10 +14,12 @@
 
 ## 2. Functional requirements
 
-- Browse event/seat map.
+- **Purchase limit:** show the per-account, per-event ticket limit on the event page and in the waiting room, before seat selection, and enforce it atomically at hold time (assumption: 4 per account; the organizer sets the real limit).
+- Search events by keyword, city, venue, and date; browse event/seat map.
 - Enter waiting room and receive admission.
-- Hold exact seats or GA quantity.
-- Pay/confirm, issue ticket, expire/cancel/refund.
+- Hold exact seats, best-available seats, or GA quantity.
+- Pay (authorize and capture), confirm, issue ticket, expire/cancel/refund.
+- **Total price** (regulatory summary, not legal advice; FTC Rule on Unfair or Deceptive Fees, 16 CFR Part 464, published January 10, 2025, 90 FR 2066; effective May 12, 2025): live-event tickets must display the total price including all mandatory fees, so show that total wherever a ticket price appears, from search to checkout.
 - Query order state and support reconciliation.
 
 ## 3. Nonfunctional requirements
@@ -44,42 +46,51 @@ Admission control is mandatory before inventory.
 
 ```text
 event, section, seat_inventory, section_inventory,
-admission, hold, hold_item, order, payment_attempt, ticket
+queue_entry, admission, hold, hold_item, order, payment_attempt, ticket,
+account_event_limit(event_id, account_id, held, sold)
 ```
 
 ```text
 AVAILABLE -> HELD -> SOLD
               -> AVAILABLE on fenced expiry/release
+
+hold/order: HOLD_ACTIVE -> PAYMENT_PENDING (payment_deadline_at)
+            -> CONFIRMED (only after capture) | PAYMENT_FAILED | PAYMENT_UNKNOWN
 ```
 
 ## 6. API
 
 ```http
+GET  /v1/events?q=&city=&venue=&from=&to=   # event search
 POST /v1/events/{event_id}/admissions
 GET  /v1/admissions/{id}
 GET  /v1/events/{event_id}/availability
-POST /v1/holds          # Idempotency-Key
+POST /v1/holds          # Idempotency-Key; exact seats, BEST_AVAILABLE, or GA quantity
 POST /v1/orders         # Idempotency-Key
 GET  /v1/orders/{id}
 POST /v1/orders/{id}/cancellations
 ```
 
-Admission token is signed, event/account-bound, short-lived, and replay-protected.
+Admission token is signed, event/account-bound, short-lived, and replay-protected. A best-available hold sends `section_id`, `quantity`, and `mode: BEST_AVAILABLE` instead of seat IDs; the response lists the exact seats held.
 
 ## 7. Database/indexes
 
 - Relational inventory/order DB per event shard.
 - Assigned seat primary `(event_id, seat_id)`.
 - GA counter `(event_id, section_id)` plus `hold_item` ownership.
-- Unique account/idempotency key.
-- Expiry index `(hold_state, expires_at)`.
+- Purchase limit: `account_event_limit` (same event shard) is conditionally incremented in the hold transaction (`WHERE held + sold + :qty <= :limit`) and decremented on release/expiry, so parallel tabs or devices cannot exceed it.
+- Unique account/idempotency key; orders `UNIQUE(hold_id)`.
+- Expiry index `(hold_state, expires_at)`; payment-deadline index `(hold_state, payment_deadline_at)`.
 - Outbox in same transaction as inventory changes.
+- Event search uses a separate index projected from catalog events; it never answers availability.
 
 ## 8. Architecture
 
 ```mermaid
 flowchart LR
     User --> CDN
+    User --> Search["Event Search (index)"]
+    Catalog[(Event Catalog)] -. events .-> Search
     User --> Edge[WAF / Bot Defense]
     Edge --> Wait[Waiting Room]
     Wait --> API[Booking API]
@@ -96,10 +107,16 @@ flowchart LR
 
 ## 9. Components
 
-- Waiting room meters signed admissions.
+- Event search: an index (e.g., OpenSearch) projected from catalog events and CDN-cached; advisory, never availability truth.
+- Waiting room meters signed admissions at the rate Inventory can absorb:
+  - Admission token: signed; bound to `event_id`, `account_id`, admission epoch, expiry, and a nonce; the hold API rejects tokens that are expired, from another account, or replayed.
+  - Fairness: users present before the on-sale get a randomized rank from a committed, auditable seed; later arrivals queue FIFO behind them.
+  - Queue position = `rank − admitted_up_to` (cursor CDN-cached); ETA = position ÷ admission rate; both shown as approximate, never promised.
+  - Bot defense: verified accounts, device signals, risk-based CAPTCHA, velocity limits per account and payment instrument, and the purchase limit.
+- Best-available: choose the best contiguous run from a per-section ranked view of available seats (advisory), claim it with the same conditional multi-seat transaction, and on conflict try the next-best run a bounded number of times; split a party only with consent.
 - Inventory conditional writes enforce capacity.
 - Holds separate fast inventory correctness from slow payment.
-- Durable order saga handles payment/confirmation.
+- Durable order saga handles payment/confirmation; capture rules are in section 10.
 - Cache/CDN absorbs read traffic but is not authoritative.
 
 ## 10. Critical flow
@@ -115,10 +132,25 @@ sequenceDiagram
     U->>I: Hold seats/quantity
     I-->>U: hold_id + expiry
     U->>O: Create order
-    O->>P: Authorize
-    O->>I: Confirm held units
-    O-->>U: CONFIRMED or PROCESSING
+    O->>I: Hold -> PAYMENT_PENDING + payment_deadline_at
+    O->>P: Authorize, then capture (stable key per attempt)
+    alt Captured
+        O->>I: Confirm held units -> SOLD
+        O-->>U: CONFIRMED
+    else Declined or capture failed
+        O->>P: Void authorization if one exists
+        O->>I: Release hold
+        O-->>U: FAILED
+    else Unknown
+        O->>I: Keep seats held, extend hold
+        O-->>U: PROCESSING (PAYMENT_UNKNOWN)
+    end
 ```
+
+- Confirm only after capture succeeds, or use one immediate-sale call; invariant `Σcaptured ≤ authorized`.
+- Capture unknown: the seat stays held under `PAYMENT_UNKNOWN` with an extended hold; reconcile by the known provider ID and retry only with the same idempotency key.
+- Capture failed (after soft-decline retries): void the authorization and release the seat.
+- A scanner on `(hold_state, payment_deadline_at)` resolves overdue `PAYMENT_PENDING` holds by these rules; it never releases a seat whose capture may have succeeded.
 
 ## 11. Scaling/partitioning
 
@@ -139,8 +171,9 @@ sequenceDiagram
 ## 13. Failures
 
 - Two users same seat: one conditional transaction wins.
-- Hold expires during payment: `PAYMENT_PENDING` fencing/grace; reconcile/void.
-- Payment timeout: unknown state and provider status/webhook.
+- Hold expires during payment: `PAYMENT_PENDING` with `payment_deadline_at` fences the expiry scanner; reconcile/void.
+- Payment or capture timeout: `PAYMENT_UNKNOWN`, extended hold, provider status/webhook by known provider ID.
+- Capture fails after authorization: void the authorization and release the seat.
 - Pod dies after hold: idempotency retrieves durable hold.
 - Region failover: fence old writer before new region sells.
 - Bot flood: edge/waiting room, not inventory DB.
@@ -152,6 +185,7 @@ sequenceDiagram
 - A single event write home is simpler than global active-active.
 - During partition, reject minority writes rather than oversell.
 - Ticket/email is asynchronous and not order truth.
+- RPO/RTO: holds, orders, payments, and sold inventory need RPO ≈ 0 (synchronous multi-AZ/quorum replication) and RTO of minutes, with sales paused during fenced failover; seat-map cache and search index are rebuildable (no RPO; RTO = warm-up/reindex).
 
 ## 15. Trade-offs
 
@@ -159,7 +193,11 @@ Optimistic update suits individual seats; short row transaction suits seat sets;
 
 ## Testing/metrics
 
-Thousands race for one seat: exactly one hold. Property `held + sold <= capacity`; expiry/payment boundaries; duplicate APIs/webhooks/events; flash-load skew; DB failover/fencing. Track waiting depth/admission, hold conflict/expiry, order/payment states, inventory invariant, shard lock/CPU, ticket lag, and fraud/bot.
+Thousands race for one seat: exactly one hold. Property `held + sold <= capacity`; purchase limit across parallel tabs; best-available conflict retry; expiry/payment boundaries; capture failed/unknown after authorization; duplicate APIs/webhooks/events; flash-load skew; DB failover/fencing. Track waiting depth/admission, hold conflict/expiry, order/payment and capture states, `PAYMENT_PENDING` past `payment_deadline_at`, inventory invariant, shard lock/CPU, ticket lag, and fraud/bot.
+
+Migration/rollback: ship the capture flow behind a per-event flag; in-flight orders keep the flow version they started with, so rollback affects only new orders.
+
+Decision rights: Payments owns capture policy and retries (with Product; Finance signs off); Product owns hold duration and, with each organizer, purchase limits; Risk owns bot thresholds; Legal/Compliance owns total-price disclosure text; the owning engineering team owns SLOs and on-call.
 
 ## Follow-ups
 
@@ -167,7 +205,9 @@ Thousands race for one seat: exactly one hold. Property `held + sold <= capacity
 **Scale GA counter?** Admission first, then non-overlapping allocation buckets.  
 **Active-active?** Only with consensus; prefer event home.
 
+**Interviewer checkpoint:** After the state model, pause: "Should payment capture happen before confirmation (or as one immediate sale), and are a 10-minute hold and a 4-ticket limit acceptable?"
+
 ## Spoken close
 
-> I protect a strongly consistent inventory boundary with a waiting room. Assigned seats and GA quantities move atomically into expiring holds; payment runs outside inventory locks through a durable idempotent saga. Event sharding, bot control, fenced failover, and invariant-based tests provide scale without overselling.
+> I protect a strongly consistent inventory boundary with a waiting room. Assigned seats and GA quantities move atomically into expiring holds; payment runs outside inventory locks through a durable idempotent saga that confirms only after capture. Event sharding, bot control, fenced failover, and invariant-based tests provide scale without overselling.
 

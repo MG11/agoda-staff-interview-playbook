@@ -29,7 +29,7 @@
 
 ## 4. Capacity
 
-Assume 10M DAU, three payment attempts/day, and 10× peak:
+Assume 10M DAU, three payment attempts/day per DAU (**confirm with the interviewer**: most DAU browse without paying; at 0.1 attempts/DAU it is 1M/day, 30× lower), and 10× peak:
 
 ```text
 30M attempts/day ≈ 347 TPS average
@@ -43,11 +43,21 @@ At 4 KB durable data/attempt, base payment records are about 120 GB/day before i
 
 ```text
 merchant, customer, payment_method_token, payment_intent,
-payment_attempt, provider_operation, refund,
+payment_attempt, payment_operation, refund,
 ledger journal/entry, provider_event, routing_decision
 ```
 
-Keep intent/business identity separate from retriable provider attempts.
+Keep intent/business identity separate from retriable provider attempts: a `payment_attempt` is one payment-method/provider try; each authorize/capture/void/refund call within it is a `payment_operation` with its own provider idempotency key.
+
+```text
+money facts: INITIATED -> AUTHORIZED -> CAPTURED -> PARTIALLY_REFUNDED -> REFUNDED
+pre-money terminals: DECLINED | VOIDED | AUTH_EXPIRED; FAILED only before money moves
+operation: payment_operation(type AUTHORIZE|CAPTURE|VOID|REFUND, amount,
+           idempotency_key, provider_ref, status PENDING|SUCCEEDED|FAILED|UNKNOWN)
+hold: review_hold + reason (orthogonal flag, not a state)
+```
+
+After capture, only refunds and chargebacks change the money state. `UNKNOWN` operations go to status query by provider reference, webhook, or reconciliation; `CAPTURE_*` states derive from the latest capture operation (section 13). A 3DS or APM `next_action` is a `PENDING` operation with an expiry; abandonment fails it, and no money moved.
 
 ## 6. API
 
@@ -60,14 +70,25 @@ POST /v1/refunds                # Idempotency-Key
 GET  /v1/payment-intents/{id}
 ```
 
-Return `next_action` for 3DS and `PROCESSING` for uncertain outcome.
+Return `next_action` for 3DS or an APM redirect/QR, and `PROCESSING` for an uncertain outcome. Errors are problem+json; clients branch on `code`, never on the HTTP status alone:
+
+```text
+400 IDEMPOTENCY_KEY_MISSING   mutating call without a key
+422 IDEMPOTENCY_KEY_REUSED    same key, different canonical request hash
+409 REQUEST_IN_PROGRESS       first request still running (+ Retry-After)
+same key + same hash after completion -> replay the stored original response
+domain: 422 PAYMENT_DECLINED | UNSUPPORTED_METHOD; 409 INVALID_STATE_TRANSITION
+```
+
+The idempotency codes align with `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard).
 
 ## 7. Database/indexes
 
 - Relational payment store + strongly consistent ledger.
-- Unique merchant/idempotency operation.
+- Unique `(merchant_id, idempotency_key)` bound to the canonical request hash, persisted before any PSP call.
 - Unique provider/reference and provider/event ID.
 - Index payment by merchant/created time and `(state, retry_at)`.
+- Expiry scanner index `(status, auth_expires_at)`.
 - Append-only journal/entries with balanced transaction constraint.
 - Object storage for encrypted raw settlement files.
 
@@ -94,8 +115,10 @@ flowchart LR
 
 - Edge authenticates merchant and limits abuse.
 - Vault keeps PAN outside ordinary services.
+- Hosted fields: card inputs are iframes served from the PCI zone that post the PAN straight to the vault; merchant pages and ordinary services see only tokens, shrinking PCI scope.
 - Risk/3DS produces explicit decisions/actions.
 - Router uses versioned rules, capability, health, cost, and residency.
+- Alternative payment methods (wallets, bank transfer/real-time payments, BNPL, local methods) use redirect/QR `next_action`, asynchronous webhook completion, often no separate auth/capture, and their own refund/dispute rules—encoded in the router's capability matrix.
 - Adapter translates normalized operations without hiding provider references.
 - Reconciler closes asynchronous truth gaps.
 
@@ -108,7 +131,7 @@ sequenceDiagram
     participant D as DB
     participant P as PSP
     C->>G: Confirm intent + key
-    G->>D: Persist attempt/stable reference
+    G->>D: Bind key to request hash, persist attempt/stable reference
     G->>P: Authorize
     alt response received
         P-->>G: approved/declined/action
@@ -144,6 +167,9 @@ sequenceDiagram
 - Provider outage: route new eligible intents; preserve in-flight affinity.
 - DB unavailable: do not call provider unless durable intent/attempt identity exists.
 - Ledger write fails: do not acknowledge captured internal outcome; repair through the persisted operation and provider truth.
+- Authorization window: store `auth_expires_at` per authorization—prefer the PSP value (e.g., Stripe `payment_method_details.card.capture_before`), else a conservative Payments Ops table. Stripe example (Stripe docs, retrieved December 3, 2026): card-not-present—Visa 7 days CIT / 5 days MIT (Stripe's exact MIT window is 4 days 18 hours), Mastercard, Amex, Discover 7 days; card-present—Mastercard, Amex, Discover 2 days; extended authorization only where eligible. Network maximums (e.g., lodging pre-/estimated authorizations) can differ from PSP limits (secondary sources; confirm with the acquirer).
+- Expiry scanner on `(status, auth_expires_at)` captures or reauthorizes with a safety margin and alerts on near-expiry backlog. Reauthorization is a new AUTHORIZE operation with its own key and can be declined.
+- Capture: `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`; retries reuse the same key, and unknown resolves by the known provider ID. Enforce `Σcaptured ≤ authorized` and `Σrefunded ≤ Σcaptured`. On failure: retry soft declines or resolve unknown → reauthorize if expired → ask for a new payment method before a deadline → otherwise void the remaining authorization and notify the merchant, who cancels and releases inventory → high value to manual review.
 
 ## 14. Consistency/availability
 
@@ -152,20 +178,40 @@ sequenceDiagram
 - Multi-region reads can be global; writes have home ownership.
 - Fail closed on duplicate-risk ambiguity, but return retrievable processing state.
 - Provider/bank reconciliation is part of correctness.
+- RPO/RTO: payment state, ledger, outbox, and idempotency records RPO ≈ 0 via synchronous/quorum replication, RTO in minutes with fenced failover; routing/config caches and dashboards are rebuildable (no RPO).
 
 ## 15. Trade-offs
 
 Active-active writes improve regional latency but make duplicate prevention and ledger ownership harder; home-region writes with fenced failover are safer. Smart routing improves conversion/cost but requires experimentation guardrails and sticky routing for in-flight attempts.
 
+## Reconciliation, migration, and ownership
+
+- Settlement files: ingest each PSP settlement report and bank statement idempotently (file ID + checksum), keep the encrypted raw file, and parse it into normalized lines.
+- Three-way match: ledger ↔ PSP settlement report ↔ bank statement, keyed by `provider_ref`/operation ID and comparing amount, currency, fees, FX, and value date. The bank leg matches net PSP payout batches, not single payments.
+
+| Break | Typical cause | Aging → escalation (illustrative assumption) |
+|---|---|---|
+| PSP has it, ledger missing | Capture succeeded after a lost response | >24 h → Payments on-call |
+| Ledger has it, PSP missing | Late PSP file or wrongly resolved `UNKNOWN` | >2 settlement cycles → Finance |
+| Amount/fee/FX mismatch | Interchange, scheme fee, or rate difference | Within tolerance → fee/FX-difference account; else Finance |
+| PSP settled, bank missing | Payout batch not credited | Value date + 2 days → Treasury |
+| Duplicate | Two captures for one operation | Page immediately |
+
+- Every break has an ID, owner, age, and SLA; Finance signs off the daily close, and there are no silent write-offs.
+- PSP migration/rollback: move merchant cohorts by routing-policy version, keep in-flight attempts on their original provider, roll back by reverting the policy version, and move stored credentials by PSP-assisted vault-to-vault token export instead of re-collecting cards.
+- Decision rights: Payments owns routing, retries, and capture policy; Risk owns 3DS/fraud thresholds and holds; Finance owns reconciliation, settlement, and accounting sign-off; Legal/Compliance owns PCI scope and data residency; Product owns checkout UX.
+
 ## Security/testing/metrics
 
-PCI segmentation, tokenization, encryption, secret rotation, signed webhooks, least privilege, audit, fraud controls, retention. Test duplicate/timeout/crash matrices, 3DS, provider failover, webhook ordering, partial capture/refund, ledger invariants, region failover, and reconciliation. Measure authorization/capture success, latency excluding/including PSP, unknown age, duplicate suppression, provider health, 3DS conversion, reconciliation mismatches, ledger invariant, and availability by merchant/region.
+PCI segmentation, tokenization, encryption, secret rotation, signed webhooks, least privilege, audit, fraud controls, retention. PCI DSS v4.0.1 was published in June 2024; v4.0 future-dated requirements (e.g., payment-page script inventory and tamper detection, MFA for all access into the cardholder data environment) have been mandatory since March 31, 2025 (regulatory summary, not legal advice). Test duplicate/timeout/crash matrices, idempotency-key reuse with a different payload, 3DS and APM abandonment, authorization expiry and reauthorization, provider failover, webhook ordering, partial capture/refund, ledger invariants, region failover, and reconciliation. Measure authorization/capture success, latency excluding/including PSP, unknown age, near-expiry authorizations, duplicate suppression, provider health, 3DS conversion, reconciliation breaks by type and age, ledger invariant, and availability by merchant/region.
 
 ## Follow-ups
 
 **Timeout then retry another PSP?** Not until the original outcome is resolved.  
 **Provider routing?** Eligibility and residency first, then health/conversion/cost using versioned policies.  
 **Four nines despite PSP outage?** Gateway API can remain available with processing/fallback, but end-to-end success depends on providers.
+
+**Interviewer checkpoint:** After capacity, pause: "Is three payment attempts per DAU right, or does most traffic browse with a small paying fraction—and are we a gateway in front of PSPs or the merchant of record?"
 
 ## Spoken close
 

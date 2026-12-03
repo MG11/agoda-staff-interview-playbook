@@ -52,7 +52,7 @@ GET /v1/bookings?checkin_from=&checkin_to=&cursor=
 GET /v1/booking-changes?after=&limit=
 ```
 
-The token determines vendor; a path `vendor_id` is redundant and potentially dangerous. Cursor is signed and vendor/filter-bound.
+The token determines vendor; a path `vendor_id` is redundant and potentially dangerous. Cursor is signed and vendor/filter-bound. A cursor older than retention gets `410 Gone`: resync from a snapshot, then replay from its `as_of_feed_seq`.
 
 ## 7. Database/indexes
 
@@ -60,14 +60,14 @@ The token determines vendor; a path `vendor_id` is redundant and potentially dan
 - `booking_projection` primary `(vendor_id, booking_id)`.
 - Updated index `(vendor_id, updated_at, booking_id)`.
 - Check-in index `(vendor_id, checkin_date, booking_id)`.
-- Change log `(vendor_id, sequence)`.
+- Change log `(vendor_id, feed_seq)`. Page by `feed_seq`, a contiguous per-vendor sequence that a single serial projector assigns in CDC commit order — never by an insert-time sequence, because a lower value can commit after a higher one and land behind the client's checkpoint. `watermark_feed_seq` is a closed watermark (nothing at or below it can appear later). Delivery is at-least-once; clients dedupe by `(booking_id, version)`.
 
 ## 8. Architecture
 
 ```mermaid
 flowchart LR
     Booking --> Source[(OLTP + Outbox)]
-    Source -. CDC .-> Projector
+    Source -. CDC in commit order .-> Projector["Serial projector (assigns feed_seq)"]
     Projector --> VendorDB[(Vendor Read Store)]
     Vendor --> Gateway[OAuth2 / mTLS / Rate Limit]
     Gateway --> API
@@ -90,7 +90,7 @@ sequenceDiagram
     participant D as Read Store
     V->>G: GET changes + token
     G->>A: Authenticated vendor identity
-    A->>D: vendor_id + sequence range
+    A->>D: vendor_id + after_feed_seq page
     D-->>V: Page + next signed cursor
 ```
 
@@ -108,7 +108,7 @@ Credential revoked, cross-tenant cursor, lag, replica failure, CDC poison event,
 
 ## 14. Consistency/availability
 
-Vendor view is eventually consistent; sequence/change version provides convergence. Multi-AZ serving DB and stateless API maintain availability. Never read arbitrary external queries from checkout primary.
+Vendor view is eventually consistent; commit-ordered `feed_seq` plus change version provide convergence. Multi-AZ serving DB and stateless API maintain availability. Never read arbitrary external queries from checkout primary. RPO/RTO: booking OLTP RPO ≈ 0, RTO in minutes; the vendor read store is derived and rebuilt from a snapshot plus CDC replay.
 
 ## 15. Trade-offs
 
@@ -116,7 +116,7 @@ Current-state browse is convenient; change feed is robust for synchronization. O
 
 ## Testing/security/metrics
 
-Cross-vendor access, token/cert rotation, cursor tamper/expiry, duplicate/out-of-order changes, PII redaction, lag/failover, burst quota, and shadow migration. Track p99, throttle, auth failure, freshness, rows scanned, cursor errors, DLQ, and reconciliation.
+Cross-vendor access, token/cert rotation, cursor tamper/expiry, late commits (commit order), duplicate/out-of-order changes, PII redaction, lag/failover, burst quota, and shadow migration. Track p99, throttle, auth failure, freshness, rows scanned, cursor errors, DLQ, and reconciliation.
 
 ## Follow-ups
 
@@ -124,7 +124,9 @@ Cross-vendor access, token/cert rotation, cursor tamper/expiry, duplicate/out-of
 **How handle deletes?** Explicit tombstone change.  
 **Exactly once?** At-least-once delivery and vendor dedup by booking/version.
 
+**Interviewer checkpoint:** After deriving identity from the token, pause: "Does any credential act for several vendors, such as a channel manager?" If so, keep a path `vendor_id` and authorize it against the token's vendor set.
+
 ## Spoken close
 
-> The API derives vendor identity from OAuth/mTLS and serves a vendor-safe CDC projection, not the booking primary. A signed sequence cursor gives replayable incremental synchronization with tombstones and explicit freshness. The initial relational design is enough for the stated scale, with quota, audit, and reconciliation as first-class features.
+> The API derives vendor identity from OAuth/mTLS and serves a vendor-safe CDC projection, not the booking primary. A signed `feed_seq` cursor over a commit-ordered feed gives replayable incremental synchronization with tombstones and explicit freshness. The initial relational design is enough for the stated scale, with quota, audit, and reconciliation as first-class features.
 

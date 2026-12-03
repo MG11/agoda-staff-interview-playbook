@@ -20,6 +20,7 @@
 - Pay and confirm booking.
 - Expire/release hold.
 - Query/cancel/refund and issue ticket.
+- Sell through the cinema box office (POS), including while offline.
 
 ## 3. Nonfunctional requirements
 
@@ -90,12 +91,14 @@ flowchart LR
     DB -. events .-> Bus[(Event Bus)]
     Bus --> Ticket[Ticket / Notification]
     Expiry[Hold Expiry Worker] --> Inventory
+    POS[Box-Office POS] --> Inventory
+    Bus --> POS
 ```
 
 ## 9. Components
 
 - Catalog/read model serves search.
-- Inventory service is sole seat-state writer for online and box-office channels.
+- Inventory service is sole seat-state writer for online and box-office channels when we are the seat master (see Box office and POS integration).
 - Hold service performs short all-or-none seat transaction.
 - Payment workflow uses stable operation identity.
 - Expiry/reconciliation repairs abandoned/unknown bookings.
@@ -151,20 +154,39 @@ Lock seats in deterministic order to reduce deadlocks; never keep DB locks open 
 - During DB partition reject holds rather than risk duplicate confirmation.
 - Payment and inventory are a saga; no distributed transaction with PSP.
 - Ticket delivery is eventual after confirmed booking.
+- RPO/RTO: show-seat state, holds, bookings, and payments need RPO ≈ 0 (synchronous multi-AZ/quorum replication) and RTO of minutes; seat-map cache and catalog read model are rebuildable (no RPO; RTO = warm-up); box-office sales made offline replay from the POS queue.
 
 ## 15. Trade-offs
 
 Pessimistic row locks are easy and correct for a few seats but can wait under contention; optimistic conditional updates fail fast and retry. A Redis lock is optional load optimization, not truth. Longer holds improve checkout UX but reduce sell-through.
 
+## Box office and POS integration
+
+Decide seat authority per cinema:
+
+- **We own seats:** the box-office POS calls our hold/confirm API with `channel=BOX_OFFICE`, so the same conditional transaction protects both channels.
+- **Cinema POS owns seats** (a cinema POS such as Vista, named only as an example): our seat map is a projection of POS events, holds/confirms call the POS with stable references, and `UNKNOWN` outcomes are reconciled by reference before any retry.
+
+Offline box-office sales and sync:
+
+- Reserve a per-show box-office allocation; while offline, the POS sells only those seats, queues sales locally, and replays them on reconnect.
+- At a cutoff, unsold allocation returns to online sale through a conditional transfer, only after the POS has synced (never while it is offline).
+- POS events carry an idempotent `pos_txn_id`; online changes reach the POS from the outbox; per-show snapshots are reconciled periodically.
+- Conflict (same seat sold on both channels, e.g., manual override): the first committed sale wins by version; reseat the other customer to an equivalent seat or refund, and alert.
+- Migration/rollback: onboard cinemas one at a time behind a flag, start in allocation mode with shadow reconciliation until conflicts reach zero, then switch; rollback returns that cinema to allocation mode.
+- Decision rights: Partner management owns each cinema's contract and seat-authority model; Product, with the cinema, owns allocation size, cutoff, and the reseat-or-refund policy; the owning engineering team owns POS-sync SLOs and on-call.
+
 ## Testing/metrics
 
-Race thousands of users for one seat, overlapping multi-seat groups, deadlock ordering, expiry/payment boundary, duplicate APIs/webhooks, provider timeout, worker crash, and DB failover. Assert no seat has two confirmed bookings. Track seat hold conflict/latency, hold expiry, payment unknown/age, confirmation/refund, cache freshness, lock waits/deadlocks, and invariant violations.
+Race thousands of users for one seat, overlapping multi-seat groups, deadlock ordering, expiry/payment boundary, duplicate APIs/webhooks, provider timeout, worker crash, DB failover, offline POS replay, duplicate `pos_txn_id`, and allocation cutoff. Assert no seat has two confirmed bookings. Track seat hold conflict/latency, hold expiry, payment unknown/age, confirmation/refund, cache freshness, lock waits/deadlocks, POS sync lag and channel conflicts, and invariant violations.
 
 ## Follow-ups
 
 **DB locking?** Short seat-set transaction only; deterministic lock order.  
 **Payment takes minutes?** Durable expiring hold and state machine, never open lock.  
 **Both users paid?** Idempotency should prevent it; if external ambiguity produces a second successful charge, keep one booking and refund/reconcile the other.
+
+**Interviewer checkpoint:** After the data model, pause: "Is our inventory the seat master, or does each cinema's POS own seats—and must the box office keep selling offline?"
 
 ## Spoken close
 

@@ -33,13 +33,16 @@ Strong signals:
 
 | Time | What to do |
 | --- | --- |
-| 0–5 min | Restate the goal; clarify actors, volume, freshness, source of truth, supplier behavior, security, and change constraints. |
-| 5–12 min | Identify current risks in priority order: data leakage/corruption, invalid HTTP semantics, unbounded dependency calls, single points of failure, coupling, and operability gaps. |
-| 12–25 min | Define the external contract: resources, filters, pagination, idempotency, errors, auth, quotas, and versioning. |
-| 25–38 min | Improve the architecture: read model/cache, connector boundary, replication, asynchronous processing, failure isolation, and scale path. |
-| 38–48 min | Walk critical flows and failure cases, including stale data and recovery. |
-| 48–55 min | Explain production testing, migration, rollout, SLOs, dashboards, and reconciliation. |
-| 55–60 min | Review code by severity and give a concise recommendation/trade-off summary. |
+| 0–4 min | Restate the goal; clarify actors, volume, freshness, source of truth, supplier behavior, security, and change constraints. |
+| 4–9 min | Identify current risks in priority order: data leakage/corruption, invalid HTTP semantics, unbounded dependency calls, single points of failure, coupling, and operability gaps. |
+| 9–19 min | Define the external contract: resources, filters, pagination, idempotency, errors, auth, quotas, and versioning. |
+| 19–30 min | Improve the architecture: read model/cache, connector boundary, replication, asynchronous processing, failure isolation, and scale path. |
+| 30–38 min | Walk critical flows and failure cases, including stale data and recovery. |
+| 38–46 min | Explain production testing, migration, rollout, SLOs, dashboards, and reconciliation. |
+| 46–58 min | Review code by severity: observation → impact → minimal fix → test. |
+| 58–60 min | Give a concise recommendation/trade-off summary. |
+
+Reports say platform rounds often end with 10–15 minutes of supplied code (`05-round2-code-review.md`), so protect that block; if code comes first, keep its budget and compress the architecture and flow rows.
 
 Opening:
 
@@ -75,9 +78,12 @@ Closing:
 This is a collaborative design review, not a memorized monologue. Use brief checkpoints:
 
 - After assumptions: “I will proceed with partial search results and authoritative revalidation at booking unless you want strict completeness.”
+- After the API/data model: “Cursor paging, idempotent creation, and these error codes are the contract. Should I build the architecture behind it or tighten the contract first?”
 - After the first diagram: “The two hardest areas are supplier failure/recovery and deduplication; I suggest I deep-dive those.”
 - Before adding complexity: “The current scale fits one relational cluster. I can show the shard path, but I would not deploy it initially.”
 - Near the end: “I have covered correctness and scale; I will use the remaining time for testing, rollout, and metrics.”
+
+Natural pauses: Round 2 at about 4, 19, 30, and 46 minutes (before code); Round 3 at about 6, 17, and 30 minutes (before deep dives). Ask one question with a proposed default, then continue.
 
 If the interviewer redirects, follow that thread and preserve the invariant. Do not try to recite every section in this playbook.
 
@@ -240,7 +246,8 @@ Use:
 - Stable idempotency keys across retries.
 - Circuit breakers to stop futile traffic.
 - Bulkheads/concurrency limits per supplier.
-- Token buckets for contractual quotas.
+- Hard daily quotas as an atomic counter per `(supplier_id, billing_day)`, with the billing day in the supplier's contractual timezone: reserve → commit/release, lease budget chunks to instances/regions (unused leases expire or return to the pool), reconcile against supplier-reported usage, and keep a reserved booking-revalidation slice.
+- Token buckets only for per-second smoothing: a bucket can admit `B + r·T` calls in a window and ignores the billing day, so it cannot enforce a daily cap.
 - Bounded queues and load shedding.
 - Per-supplier dashboards and kill switches.
 
@@ -263,6 +270,20 @@ Prefer:
 Avoid:
 
 > Kafka gives exactly-once, so duplicates cannot happen.
+
+### Name the decision owner
+
+Propose a default and the metric that would change it, then name who decides:
+
+| Decision | Owner |
+| --- | --- |
+| UX, disclosure, honor-or-reprice | Product |
+| Capture policy, PSP routing, retries | Payments |
+| Review holds, fraud thresholds | Risk |
+| Reconciliation, settlement, accounting sign-off | Finance |
+| Regulatory text, consent | Legal/Compliance |
+| Supplier contracts, quotas | Partner/Supplier management |
+| SLOs, on-call | Owning engineering team |
 
 ## 10. Diagram conventions
 

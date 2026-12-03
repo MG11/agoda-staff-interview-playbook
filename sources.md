@@ -1,10 +1,12 @@
 # Public Source Index
 
-Research date: 2026-11-29
+Research date: 2026-11-29; technical and regulatory references added 2026-12-03.
 
 Candidate reports are anecdotal. Dates generally reflect the page/report date visible in public search results, not independent verification of when the interview occurred.
 
 The user later supplied the export as readable plain text containing its full HTML body. Its 14 Round 2 and 10 Round 3 summaries and embedded URLs were read and used to verify the question map. All 19 unique destination pages were subsequently opened through the user-authorized Copilot Browser integration connected to Chrome, and their readable main text was audited. See `14-browser-source-audit.md`. Private Notion pages and content outside the rendered source pages remain outside the evidence base.
+
+The December 3, 2026 review added an authenticated Hello Interview catalog audit (dated updates under Round 3 below) and the technical, regulatory, and community references numbered 18–46. Gated content is paraphrased, never copied.
 
 ## Official Agoda material
 
@@ -76,11 +78,11 @@ These URLs were present in the readable export. All 19 unique destination pages 
 ### Round 3
 
 1. [Flight search across 20–200 suppliers — LeetCode](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4)
-2. [Ticket booking system — Hello Interview](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda) — prompt readable, but Agoda was not visible in the rendered company list
+2. [Ticket booking system — Hello Interview](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda) — prompt readable. Update (December 3, 2026 authenticated audit): the Agoda-filtered catalog includes it, and its timeline lists Agoda Staff reports from late July and late June 2026; round unspecified. The concert flash-sale variant is also reported in LeetCode post 7082771. Community reports, not official Agoda confirmation.
 3. [Order orchestration service — Hello Interview](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda)
 4. [Payment orchestration layer — Hello Interview](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda)
 5. [Payment gateway for 10M DAU — LeetCode](https://leetcode.com/discuss/post/8487700)
-6. [Daily-batch payment system — Hello Interview](https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda) — prompt readable, but Agoda was not visible in the rendered company list
+6. [Daily-batch payment system — Hello Interview](https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda) — prompt readable. Update (December 3, 2026 authenticated audit): the catalog includes it, and its timeline lists an Agoda Staff report from late November 2025, but that report describes a 10M-DAU payment gateway, not the generic 10k-TPS daily-batch specification. Confidence: medium for the page association, limited for the exact constraints.
 7. [Compare architectures — Reddit](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda)
 8. [Concert booking / flash sale — LeetCode](https://leetcode.com/discuss/interview-experience/7082771)
 9. [Distributed key-value store — LeetCode](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer)
@@ -96,6 +98,42 @@ These URLs were present in the readable export. All 19 unique destination pages 
 
 17. [Agoda's Interview Process — TechPrep](https://www.techprep.app/blog/agoda-interview-process)  
     Secondary guide mentioning concert/flash sale, telemetry, and generic API prompts. Treat as lower confidence.
+
+## Technical and regulatory references — December 3, 2026 review
+
+Sources behind the December 3, 2026 correctness and Staff-depth review (`13-three-pass-review-and-coverage.md`). Dates are publication dates where known; otherwise the source was consulted on December 3, 2026. Regulatory lines are summaries, not legal advice. This list is not an exhaustive survey.
+
+18. [RFC 9110 §15.3.7, 206 Partial Content](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.7) (June 2022): `206` is for range requests and requires `Content-Range`; partial supplier results use `200` with `status: "PARTIAL"` (E9). The same RFC's [§13.1.2–§13.1.3](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.3) define conditional GET with `If-None-Match` and `If-Modified-Since`; a recipient ignores `If-Modified-Since` when `If-None-Match` is present (ch03 and R2-10).
+19. [`draft-ietf-httpapi-idempotency-key-header-09`](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header-09) (Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard): `400` missing key, `422` key reused with a different payload, `409` original request in progress (E15).
+20. [RFC 9309, Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309) (September 2022): crawler guidance in ch03, R2-07, and R2-10. Rechecked December 3, 2026 (§2.3.1.3–§2.4): an unavailable (4xx) robots.txt means the crawler may access any resource, an unreachable one (5xx or network error) means assume complete disallow, and a cached copy should not be used for more than 24 hours unless robots.txt is unreachable (R2-10).
+21. [DeCandia et al., “Dynamo: Amazon's Highly Available Key-value Store,” SOSP 2007](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf), §4.1: `get` returns conflicting versions with a context, and `put` carries that context (E8).
+22. [Diego Ongaro, “Consensus: Bridging Theory and Practice,” Stanford PhD dissertation, 2014](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf), §6.4: ReadIndex and lease-based linearizable reads (E14).
+23. [Martin Kleppmann, “How to do distributed locking”](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (February 8, 2016): fencing tokens for leases, refreshers, and projectors.
+24. [microservices.io, “Pattern: Saga”](https://microservices.io/patterns/data/saga.html): local transactions with compensations; supports the saga pivot and forward-recovery wording in ch08 and R3-03.
+25. [Apache Kafka consumer configuration, `isolation.level`](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): `read_committed` consumers read only up to the last stable offset (E3 alternative and batch watermarks).
+26. [Tom Wang, “Transactional Outbox in Postgres: Polling vs CDC”](https://tomcn.uk/news/2026-11-06-transactional-outbox-postgres-polling-vs-cdc) (November 6, 2026): insert-time sequences can commit out of order; Watermill's Postgres adapter keys on `(transaction_id, offset)` (E3).
+27. PostgreSQL documentation: [`pg_current_xact_id` and `pg_snapshot_xmin`](https://www.postgresql.org/docs/current/functions-info.html) (PostgreSQL 13+) and [`transaction_timeout`](https://www.postgresql.org/docs/current/runtime-config-client.html) (PostgreSQL 17+): the direct-polling alternative in E3.
+28. Stripe documentation, retrieved December 3, 2026: [placing a hold on a payment method](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method) (authorization windows by network and `capture_before`) and [Search](https://docs.stripe.com/search) (data is typically searchable within about 1 minute and can be delayed during outages, so “not found” does not mean “no charge”).
+29. [Google SRE Workbook, “Alerting on SLOs”](https://sre.google/workbook/alerting-on-slos/): multiwindow burn-rate alerts (14.4×, 6×, and 1× for a 30-day window) in ch10.
+30. [14 CFR 399.84 on eCFR](https://www.ecfr.gov/current/title-14/section-399.84) and [DOT final rule, 91 FR 40368](https://www.federalregister.gov/documents/2026/07/02/2026-13450/increasing-flexibility-on-disclosure-of-airline-ancillary-fees) (July 2, 2026): advertised air fares show the entire price; the rule restored the 2011 ancillary-fee standards after the Fifth Circuit vacated the 2024 rule.
+31. [Regulation (EC) No 1008/2008](https://eur-lex.europa.eu/eli/reg/2008/1008/oj), Article 23: the final air price includes unavoidable, foreseeable taxes, charges, and fees; optional supplements are opt-in.
+32. [FTC Rule on Unfair or Deceptive Fees, 16 CFR Part 464](https://www.federalregister.gov/documents/2025/01/10/2024-30293/trade-regulation-rule-on-unfair-or-deceptive-fees) (90 FR 2066, published January 10, 2025; effective May 12, 2025): total-price display for short-term lodging and live-event tickets.
+33. [BOTS Act, 15 U.S.C. 45c](https://www.law.cornell.edu/uscode/text/15/45c): prohibits circumventing ticket issuers' access controls and purchase limits.
+34. [Directive (EU) 2019/2161](https://eur-lex.europa.eu/eli/dir/2019/2161/oj) (Omnibus Directive): inserted CRD Article 6(1)(ea), disclosure of prices personalized through automated decision-making.
+35. Commission Notice 2021/C 526/02 on Article 6a of the Price Indication Directive (snippet-only; full text not reviewed): the prior-price rule applies to goods, not services.
+36. [CJEU Case C-330/23, Aldi Süd](https://curia.europa.eu/juris/liste.jsf?num=C-330/23) (judgment of September 26, 2024): price-reduction announcements.
+37. [PCI DSS v4.0.1](https://www.pcisecuritystandards.org/document_library/) (published June 2024): v4.0 future-dated requirements mandatory since March 31, 2025.
+38. [ISO 4217 currency codes](https://www.iso.org/iso-4217-currency-codes.html): minor-unit exponents such as JPY 0, USD 2, and KWD 3.
+39. [OpenTravel Alliance specifications](https://opentravel.org/): hotel availability and rate push messages such as `OTA_HotelAvailNotifRQ` and `OTA_HotelRateAmountNotifRQ` (R2-14 ARI push).
+40. IATA-commissioned look-to-book study, 2019, as reported by secondary sources (primary not reviewed): roughly 100–300:1 on airline sites and 1,000+:1 for OTAs (R2-02 sensitivity and R2-05 cost per booking).
+41. Hello Interview Staff+ problem breakdowns for Ticketmaster, payment system, flash sale, distributed cache, CamelCamelCamel, and web crawler: accessed through an authenticated session on December 3, 2026 and paraphrased only; Staff-depth calibration for the matching chapters.
+42. [Agoda Staff Engineer backend interview — LeetCode post 8516551](https://leetcode.com/discuss/post/8516551/agoda-staff-engineer-backend-interview-a-utzd/) (published September 12, 2026): community report, cited by the December 3, 2026 review as additional Staff-level evidence; not official confirmation.
+43. [Agoda job posting 6775382](https://careersatagoda.com/job/6775382) (updated November 25, 2026): official current role text.
+44. Directive 2011/83/EU (Consumer Rights Directive), [consolidated text of September 27, 2026](https://eur-lex.europa.eu/eli/dir/2011/83/2026-09-27/eng) (CELEX 02011L0083-20260927), read through the EU Publications Office Cellar service on December 3, 2026: Article 3(3)(k), as replaced by Directive (EU) 2019/2161 Article 4(2)(c), excludes passenger transport services from the Directive except Articles 8(2), 19, 21, and 22, so the Article 6(1)(ea) personalized-price disclosure does not reach flight-only contracts (ch04, R2-04, R2-06).
+45. [Apache Cassandra `conf/cassandra.yaml`](https://github.com/apache/cassandra/blob/trunk/conf/cassandra.yaml) (trunk, retrieved December 3, 2026): the default `commitlog_sync: periodic` with `commitlog_sync_period: 10000ms` may acknowledge writes before the commit log syncs (ch09, R3-09 acknowledgment durability).
+46. [Jeffrey Dean and Luiz André Barroso, “The Tail at Scale,” *Communications of the ACM* 56(2), February 2013](https://research.google/pubs/the-tail-at-scale/): hedged and tied requests for tail latency; generic/supplemental support for the hedging rules in ch06 and R3-01.
+
+Also cited by this review and already indexed above, so not duplicated: LeetCode posts 8576144, 8487700, 7082771, and 1633238 (2021), and Reddit r/developersIndia post 1o157jc.
 
 ## Access caveat
 

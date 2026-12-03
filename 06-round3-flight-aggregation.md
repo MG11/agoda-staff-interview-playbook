@@ -36,7 +36,7 @@ Suggested assumptions:
 - 20–200 configured suppliers; only a useful subset may be called synchronously.
 - Initial cached response p95 under 500 ms.
 - Useful live results p95 under 2 seconds.
-- Search session/result retention: 1 hour.
+- Search session/result retention: 1 hour (session TTL, not offer validity; see section 3).
 - Search API availability: 99.95%.
 - Partial results are acceptable; correctness metadata is required.
 - No booking from stale search state without revalidation.
@@ -80,6 +80,15 @@ If one normalized offer is 500 bytes and a search retains 2,000 offers:
 ~1 MB/search
 5M searches/day would be ~5 TB/day if every full search were retained
 ```
+
+With one-hour retention, the hot working set is arrival rate × retention × size (Little's Law):
+
+```text
+average:        58 QPS × 3,600 s × 1 MB ≈ 209 GB/hour
+sustained peak: 580 QPS × 3,600 s × 1 MB ≈ 2.09 TB/hour
+```
+
+Size hot storage for the peak hour plus replicas and allocator overhead. Sessions that reference a shared coalesced result instead of copying it cut unique data to the ~30% that missed the cache (≈ 0.63 TB at peak).
 
 Therefore:
 
@@ -135,8 +144,8 @@ Response:
   "initial_results": [],
   "progress": {
     "cache": "MISS",
-    "scheduled_suppliers": 36,
-    "completed_suppliers": 0
+    "suppliers_total": 36,
+    "suppliers_responded": 0
   }
 }
 ```
@@ -155,8 +164,10 @@ Return:
 - Result snapshot version.
 - Offers plus provenance/freshness.
 - Cursor.
-- Supplier completion counts and known failures.
+- Completeness: `status` (`PARTIAL`/`COMPLETE`), `suppliers_total`, `suppliers_responded`, and `missing[]` with reasons (section 9).
 - Whether more late results may arrive.
+
+Session TTL is not offer validity. `expires_at` bounds how long the session, results, and event log are retained (one hour). Each offer carries its own `priced_at` and `valid_until` from supplier offer expiry or freshness policy, usually much shorter; past `valid_until` the offer stays visible but is marked stale. Selecting any offer triggers supplier revalidation before booking, and `PRICE_CHANGED` returns a new quote that needs explicit customer consent.
 
 ## Incremental stream
 
@@ -290,7 +301,7 @@ Apply strict retention, encryption, and PII controls. It need not be on the sear
 ## Session/event stores
 
 - Durable enough for process loss and reconnect.
-- Search TTL one hour.
+- Search session TTL one hour; offer validity is shorter and tracked per offer (`valid_until`).
 - Event sequence supports `Last-Event-ID`.
 - Could use Redis for hot state plus a durable log/database for recovery. Redis alone is insufficient if cache loss must be recoverable.
 
@@ -373,7 +384,7 @@ Key:
 itinerary_key + fare_terms_key + passenger_mix + normalized_currency
 ```
 
-Keep a list of supplier alternatives under the comparable group. The “winner” may be lowest comparable total, but ranking may also include reliability, terms, and commission. Do not discard provenance.
+Keep a list of supplier alternatives under the comparable group. The “winner” may be the cheapest comparable total found so far, but ranking may also include reliability, terms, and commission. Do not discard provenance.
 
 ## Idempotent update
 
@@ -447,7 +458,7 @@ sequenceDiagram
 1. Client-facing deadline passes, but the task's business lifetime may remain up to one hour.
 2. Supplier response arrives and is checked against session expiry/query identity.
 3. Normalized result is persisted.
-4. Aggregator updates the durable session and shared cache.
+4. Aggregator updates the durable session and shared cache. Shared-cache writes are fenced: a CAS (for example, a Redis Lua compare-and-set) accepts a write only if its `as_of`/version is newer than the stored entry's, so a late, replayed, or slower coalesced writer cannot overwrite a fresher result.
 5. Connected clients receive an update; disconnected clients see it on reconnect/read.
 6. If the result arrives after session expiry, discard or use only for a broader reusable cache according to policy.
 
@@ -472,6 +483,30 @@ Set:
 - Per-supplier connect/read timeout based on observed SLA.
 - Longer background deadline only where late data is useful.
 
+Propagate the deadline and derive each supplier call's timeout from what remains:
+
+```text
+timeout_i = min(supplier_budget_i, deadline − now − merge_margin)
+```
+
+- `supplier_budget_i`: that supplier's latency/SLA budget, for example its observed p99 plus slack.
+- `merge_margin`: time reserved after the response to persist, normalize, merge, and stream it.
+- Retries and hedges recompute `timeout_i`; if the remainder cannot fit a useful call, skip it for the interactive deadline.
+
+p99 latency budget for the live (cache-miss) path with a 2-second deadline. Per-stage p99s do not add exactly; summing them is a planning convention. An overrunning stage shrinks later timeouts instead of extending the deadline.
+
+| Stage | p99 budget | Elapsed |
+|---|---:|---:|
+| Edge: TLS, auth, rate limit | 50 ms | 50 ms |
+| Search API: canonicalize, cache lookup, durable session | 100 ms | 150 ms |
+| Planner: quota reservation, task dispatch | 50 ms | 200 ms |
+| Supplier call (`timeout_i`) | 1,500 ms | 1,700 ms |
+| Durable result append and normalize | 100 ms | 1,800 ms |
+| Aggregate, dedup, rank, and event append | 100 ms | 1,900 ms |
+| SSE delivery | 100 ms | 2,000 ms |
+
+The last three rows are `merge_margin` (300 ms), so a call dispatched at 200 ms gets `timeout_i = min(supplier_budget_i, 2,000 − 200 − 300) = min(supplier_budget_i, 1,500 ms)`. A cached snapshot needs only edge 50 + API/cache/session 100 + response 100 ≈ 250 ms p99, inside the 500 ms p95 target.
+
 Retry only:
 
 - Transient connection failures, `429`, or selected `5xx`.
@@ -486,18 +521,35 @@ Do not retry:
 - Expensive calls whose result no longer has value.
 - Ambiguous mutating calls without idempotency/status lookup. Search calls are normally safe.
 
-Return explicit completeness:
+Hedge (send a second copy of a slow request and keep the first response) only when:
+
+- The call is an idempotent read such as search or price; never holds, bookings, or ticketing.
+- The original has run past that supplier's ~p95 latency, so only ~5% of calls are candidates.
+- A per-supplier hedge budget caps extra load at ~5% and stays inside quota.
+- The supplier is not fee-bearing, unless ROI is positive: P(hedge rescues a useful result) × expected booking margin > per-call fee.
+
+Cancel the slower copy when the first response arrives; the hedge shares the original `timeout_i`. The p95 trigger and ~5% extra-load cap follow hedged requests in Dean and Barroso, “The Tail at Scale” (generic/supplemental; CACM, February 2013).
+
+Return explicit completeness with HTTP `200`:
 
 ```json
 {
   "status": "PARTIAL",
-  "completed_suppliers": 31,
-  "scheduled_suppliers": 36,
-  "failed_suppliers": 2,
-  "pending_suppliers": 3,
+  "suppliers_total": 36,
+  "suppliers_responded": 31,
+  "missing": [
+    {"supplier_id": "sup_07", "reason": "ERROR"},
+    {"supplier_id": "sup_12", "reason": "CIRCUIT_OPEN"},
+    {"supplier_id": "sup_19", "reason": "TIMEOUT"},
+    {"supplier_id": "sup_23", "reason": "TIMEOUT"},
+    {"supplier_id": "sup_30", "reason": "TIMEOUT"}
+  ],
+  "late_results_possible": true,
   "results_as_of": "..."
 }
 ```
+
+`reason` is one of `TIMEOUT | ERROR | CIRCUIT_OPEN | QUOTA_EXHAUSTED | SKIPPED`; `status` becomes `COMPLETE` when every planned supplier is terminal. A `TIMEOUT` supplier may still answer within the session lifetime and arrive as a later `upsert`. While `status` is `PARTIAL`, label prices “from” or “cheapest found”, never “lowest”: a missing supplier may be cheaper.
 
 Do not make users wait several minutes for the slowest supplier. Optimize time to useful result; retain late improvements.
 
@@ -599,6 +651,8 @@ One reasonable implementation:
 - Object store: raw supplier payload with short controlled retention.
 - Search/document/wide-column store: durable normalized offers if session volume warrants.
 
+RPO/RTO by data class: search/offer caches are rebuildable (no RPO; RTO = warm-up under admission control); the durable session/event store accepts seconds of RPO (worst case, the user re-runs the search); bookings and payments live in the booking system with RPO ≈ 0 via synchronous or quorum replication and RTO in minutes.
+
 Technology choice follows access patterns; the interview answer need not insist on specific vendors.
 
 ---
@@ -698,6 +752,7 @@ Example SLOs:
 - Hot-key/coalescing load test.
 - Shadow planner before changing supplier selection.
 - Canary suppliers/markets and compare coverage, latency, call cost, and booking conversion.
+- Migration/rollback: first put the session API in front of the existing synchronous fan-out (same results plus completeness metadata), then move markets to planner and connector pools behind per-market flags. Rollback is a flag flip; keep event and schema changes additive so older clients keep working.
 
 ---
 
@@ -724,6 +779,8 @@ Costs:
 - More state, queues, and operational complexity.
 - Eventual result consistency.
 - Need for session lifecycle and backpressure.
+
+Decision rights: Partner/Supplier management owns contracts, quotas, and per-call fees; Product owns partial-result UX, price labeling, and ranking policy; the search team owns latency budgets, SLOs, and on-call.
 
 Recommendation:
 

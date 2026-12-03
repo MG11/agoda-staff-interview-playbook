@@ -58,20 +58,26 @@ Partition/archive by time and payment/account/merchant according to queries and 
 
 ## 3. State machine
 
+Model three separate things, not one enum:
+
 ```text
-CREATED
-  -> AUTH_PENDING
-      -> AUTHORIZED
-          -> CAPTURE_PENDING
-              -> CAPTURED
-          -> VOID_PENDING -> VOIDED
-      -> DECLINED
-      -> AUTH_UNKNOWN
+1. Money state: monotonic facts, forward-only
+   INITIATED -> AUTHORIZED -> CAPTURED -> PARTIALLY_REFUNDED -> REFUNDED
+   (an immediate sale skips AUTHORIZED; a full refund skips PARTIALLY_REFUNDED)
+   Refunds are cumulative: Σrefunded ≤ Σcaptured (§6)
+   Terminals before money moves: DECLINED, VOIDED, AUTH_EXPIRED
+   FAILED is valid only before money moves. After CAPTURED, only refunds
+   and chargebacks change money state.
 
-CAPTURED -> REFUND_PENDING -> PARTIALLY_REFUNDED / REFUNDED
+2. Operation attempt: one payment_operation row per AUTHORIZE/CAPTURE/VOID/REFUND,
+   each with its own provider idempotency key
+   PENDING -> SUCCEEDED | FAILED | UNKNOWN
+   UNKNOWN -> reconciliation -> SUCCEEDED | FAILED
 
-Any stage may enter REVIEW/FAILED where policy requires.
+3. Review/risk hold: orthogonal flag (review_hold + reason), not a state
 ```
+
+Workflow-visible statuses derive from money state plus the latest attempt: `AUTH_PENDING`/`AUTH_UNKNOWN` from the authorize attempt; `CAPTURE_PENDING | CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN` from the capture attempt; `VOID_PENDING` and `REFUND_PENDING` likewise. A failed capture leaves money at `AUTHORIZED`; nothing turns a captured payment into `FAILED`. A review hold blocks the next operation until Risk clears it; a rejection resolves through a normal operation (void before capture, refund after). Terminals never reopen: a reauthorization is a new payment for the same order with a new key; void the old authorization if it is still live.
 
 Do not collapse provider timeout into `FAILED`. A timeout means the result may be unknown.
 
@@ -119,10 +125,11 @@ POST /v1/payments/{payment_id}/refunds
 
 Each mutating child operation receives its own idempotency key. Amount/currency are server-validated against the order, not trusted from an arbitrary client.
 
-Errors:
+Errors use problem+json `type` and `code`; clients branch on `code`, never on the HTTP status alone:
 
-- `409` conflicting idempotency reuse or invalid state transition.
-- `422` provider/business decline or unsupported method.
+- Idempotency, aligned with `draft-ietf-httpapi-idempotency-key-header-09` (IETF Internet-Draft, published November 21, 2026, expires May 25, 2027; a draft, not a standard): `400 IDEMPOTENCY_KEY_MISSING`; `422 IDEMPOTENCY_KEY_REUSED` (same key, different canonical request hash); `409 REQUEST_IN_PROGRESS` with `Retry-After`. A same-key, same-request retry after completion replays the stored response.
+- `409 INVALID_STATE_TRANSITION` (for example, capture after void) is a separately coded domain error.
+- `422 PAYMENT_DECLINED` / `422 UNSUPPORTED_METHOD` for a provider/business decline or unsupported method.
 - `202` processing/unknown outcome where asynchronous resolution is needed.
 - `429` merchant/client quota.
 - `503` no eligible provider before an attempt; after an ambiguous attempt, return a payment resource in `*_UNKNOWN`, not a generic retryable failure.
@@ -166,7 +173,15 @@ payment(
   merchant_order_id,
   amount_minor,
   currency,
-  state,
+  status,                 -- money state (§3)
+  authorized_minor,
+  captured_minor,
+  capture_pending_minor,
+  refunded_minor,
+  refund_pending_minor,
+  auth_expires_at,        -- from the authorization; PSP value preferred
+  review_hold,            -- orthogonal risk flag
+  review_reason,
   version,
   idempotency_key,
   request_hash,
@@ -175,16 +190,16 @@ payment(
   updated_at
 )
 
-payment_attempt(
+payment_operation(
   attempt_id,
   payment_id,
-  operation,              -- AUTHORIZE/CAPTURE/VOID/REFUND
+  type,                   -- AUTHORIZE/CAPTURE/VOID/REFUND
   provider,
-  provider_reference,
-  downstream_idempotency_key,
-  state,
-  request_amount_minor,
-  response_code,
+  provider_ref,
+  idempotency_key,        -- provider key, derived from attempt_id
+  status,                 -- PENDING/SUCCEEDED/FAILED/UNKNOWN
+  amount_minor,
+  response_code,          -- raw provider code + soft/hard decline class
   started_at,
   resolved_at
 )
@@ -202,13 +217,17 @@ idempotency_record(
   merchant_id,
   operation,
   idempotency_key,
-  request_hash,
+  request_hash,           -- canonical hash, bound before any PSP call
+  status,                 -- IN_PROGRESS (409) / COMPLETED (replay)
   resource_id,
-  response_status
+  response_status,
+  response_body
 )
 ```
 
 Use optimistic `version`/conditional transitions so duplicate workers cannot apply incompatible state changes.
+
+Cumulative limits `Σcaptured ≤ authorized` and `Σrefunded ≤ Σcaptured` are conditional updates, never read-then-write. A refund attempt is created only if one update adds `:amount` to `refund_pending_minor` `WHERE refunded_minor + refund_pending_minor + :amount <= captured_minor`; `SUCCEEDED` moves it to `refunded_minor`, `FAILED` releases it, and `UNKNOWN` keeps it reserved until reconciliation. Partial captures reserve `capture_pending_minor` against `authorized_minor` the same way. Index `payment(status, auth_expires_at)` for the expiry scanner (Part B §4).
 
 ## 7. Double-entry ledger
 
@@ -230,6 +249,12 @@ sum(debits) == sum(credits) per transaction and currency
 
 Never update past ledger rows. Post compensating/reversal entries.
 
+Currency and rounding:
+
+- Store integer minor units using ISO 4217 exponents (JPY 0, USD 2, KWD 3); never floats.
+- Each conversion records `fx_rate_id` and `as_of` and applies one explicit rounding mode (for example, half-even) at one defined step.
+- Each currency leg balances on its own through an FX position account; conversion, rounding, and settlement-rate differences post to an FX-difference account rather than disappearing.
+
 Separate:
 
 - Payment workflow state: what operation is in progress.
@@ -240,17 +265,18 @@ Separate:
 
 ### API
 
-- Scope by merchant and operation.
-- Persist key plus canonical request hash before/with resource creation.
-- Same key/request returns the original resource/outcome.
-- Same key/different request returns `409`.
+- Scope by merchant and operation; a missing key on a mutating call returns `400 IDEMPOTENCY_KEY_MISSING`.
+- Persist key plus canonical request hash before/with resource creation, always before any PSP call.
+- Same key/request returns the original resource/outcome by replaying the stored response.
+- Same key/different request returns `422 IDEMPOTENCY_KEY_REUSED`; a retry while the original is still running returns `409 REQUEST_IN_PROGRESS` with `Retry-After` (§4).
 - Retain long enough to cover realistic merchant retries.
 
 ### Provider
 
 - Derive stable downstream key from local `attempt_id`.
-- Reuse on every retry.
+- Reuse on every retry of the same attempt.
 - If provider has no idempotency, query by merchant reference before retrying or constrain to one in-flight owner and reconcile.
+- Search by merchant reference can lag: Stripe Search data is typically searchable within about 1 minute and can be delayed during outages (Stripe docs, docs.stripe.com/search, retrieved December 3, 2026). "Not found" does not mean "no charge": prefer provider idempotency keys, retrieve by known provider ID, and keep the attempt `UNKNOWN` until reconciliation resolves it.
 
 ### Events/webhooks
 
@@ -273,6 +299,13 @@ Inputs:
 - Risk/3DS capability.
 
 Use policy-based routing with a version and explanation. Avoid switching providers after an ambiguous authorization: that can double charge. Fail over only when the previous provider definitely did not accept the operation or idempotent status is known.
+
+Decline taxonomy (generic/supplemental; code mappings vary by network and PSP):
+
+- Soft declines (for example, insufficient funds, issuer unavailable, authentication required): retry only these, with capped backoff, or step up to 3DS when authentication is required.
+- Hard declines (for example, lost/stolen card, closed or invalid account, suspected fraud): never retry or reroute; ask for another payment method.
+- Follow network reattempt rules, such as Mastercard Merchant Advice Codes; store the raw code with the normalized soft/hard class.
+- A retry after a definite decline is a new attempt with a new idempotency key; only an `UNKNOWN` attempt is resolved with its original key.
 
 ## 10. Authorization flow
 
@@ -313,6 +346,13 @@ sequenceDiagram
 9. Poll/query provider, consume webhook, and reconcile until terminal.
 
 Never hold a database transaction open across the PSP call.
+
+3DS `REQUIRES_ACTION` lifecycle:
+
+- If the issuer requires a challenge, return status `REQUIRES_ACTION` with `next_action` and `action_expires_at`; the authorize attempt stays `PENDING`, and inventory/coupon holds must cover the window.
+- Completion (return URL or provider webhook) resumes the same attempt and key; never start a second authorization.
+- On expiry or abandonment, a scanner on `action_expires_at` cancels the provider intent, marks the attempt and payment `FAILED` (no money moved), and releases holds; explicit customer cancellation takes the same path.
+- If cancellation races a late successful authorization, void that authorization.
 
 ## 11. Provider webhooks
 
@@ -360,6 +400,7 @@ Reconciliation is part of correctness, not a reporting afterthought.
 - Provider adapters have bulkheads and circuit breakers.
 - If every provider is unavailable before an attempt, fail explicitly.
 - If an attempt may have reached a provider, preserve unknown state through regional failover.
+- RPO/RTO by data class: payment state, ledger, and idempotency records need RPO ≈ 0 via synchronous/quorum replication and RTO in minutes; caches and read projections are rebuildable (no RPO; RTO = rebuild/warm-up).
 
 ## 14. Security
 
@@ -435,8 +476,9 @@ Workflow states:
 CREATED
 -> INVENTORY_RESERVED
 -> CUSTOMER_AUTHORIZED
--> ORDER_CONFIRMED
--> CUSTOMER_CAPTURED
+-> ORDER_CONFIRMED        (pivot: vendor confirmed)
+-> CAPTURE_PENDING
+-> CAPTURED
 -> ALLOCATED
 -> PAYOUT_PENDING
 -> SETTLED
@@ -445,6 +487,8 @@ CREATED
 Compensation/repair:
 
 ```text
+CAPTURE_UNKNOWN      (reconcile by known provider ID; retry with the same key)
+CAPTURE_FAILED       (capture-failure path, §4)
 CANCEL_PENDING
 VOID_PENDING
 REFUND_PENDING
@@ -465,12 +509,45 @@ Example:
 
 1. Reserve inventory.
 2. Authorize customer payment.
-3. Confirm order/vendor.
-4. Capture payment.
+3. Confirm order/vendor (pivot).
+4. Capture payment per the capture policy, before `auth_expires_at` (lifecycle below).
 5. Allocate ledger splits.
 6. Release payouts asynchronously.
 
-If vendor confirmation fails after authorization, void the authorization. If void is unknown, remain `VOID_PENDING` and reconcile.
+If vendor confirmation fails after authorization, void the authorization. If void is unknown, remain `VOID_PENDING` and reconcile. If capture fails after the pivot, follow the capture-failure path below rather than cancelling the vendor booking first.
+
+**Pivot:** step 3 is the first step that cannot be cleanly compensated, because a confirmed vendor booking may carry a cancellation penalty. Steps 1–2 compensate (release, void). After the pivot, use forward recovery first (retry with the same idempotency key, reauthorize, request a new payment method before a deadline) and only then explicit compensation: cancel the confirmed vendor booking (possibly with a penalty), release, notify, and send high-value cases to manual review.
+
+### Capture lifecycle (canonical)
+
+- **Capture policy:** capture on vendor confirmation or fulfillment, or use an immediate sale when the product confirms instantly. Payments owns it with Product; Finance signs off.
+- **Authorization expiry:** store `auth_expires_at` per authorization. Prefer the PSP value (for example, Stripe `payment_method_details.card.capture_before`); otherwise use a conservative table owned by Payments Ops.
+- **Example windows (Stripe docs, retrieved December 3, 2026):** card-not-present — Visa 7 days CIT / 5 days MIT (Stripe's exact MIT window is 4 days 18 hours); Mastercard, Amex, Discover 7 days. Card-present — Mastercard, Amex, Discover 2 days. Extended authorization only where eligible. Network maximums (for example, lodging pre-/estimated authorizations) can differ from PSP limits (secondary sources; confirm with the acquirer).
+- **Expiry scanner:** on index `(status, auth_expires_at)`, select `AUTHORIZED` payments within a safety margin of `auth_expires_at` and capture or reauthorize them; alert on a near-expiry backlog.
+- **Capture states:** `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`, derived from the capture attempt. Retries reuse the same idempotency key; unknown is reconciled by the known provider ID.
+- **Invariants:** `Σcaptured ≤ authorized`, `Σrefunded ≤ Σcaptured` (Part A §6).
+- **Capture-failure path:**
+  1. Retry soft declines (Part A §9) or resolve unknown outcomes.
+  2. Reauthorize if the authorization expired (a new payment and key; `AUTH_EXPIRED` never reopens).
+  3. Ask the customer for a new payment method before a deadline; the order shows `ACTION_REQUIRED`.
+  4. Otherwise, cancel the vendor booking (a penalty may apply), void any live authorization, release inventory, and notify the customer.
+  5. Send high-value cases to manual review.
+- **Settlement reconciliation:** match ledger ↔ PSP settlement report ↔ bank (Part A §12).
+- **Hotel "pay later":** never hold an authorization for months. At booking, verify the account and store the credential with consent (CIT); charge through a stored-credential MIT before the free-cancellation deadline; define the failure policy (for example, the capture-failure path above, completed before the deadline).
+
+### Decision rights
+
+Typical split; confirm with the interviewer:
+
+| Owner | Decides |
+|---|---|
+| Payments | Capture policy (with Product; Finance signs off), PSP routing, retries |
+| Risk | Review holds, fraud and 3DS thresholds |
+| Finance | Reconciliation, settlement, FX/rounding policy, accounting sign-off |
+| Product | UX, disclosure, honor-or-reprice, coupon stacking policy |
+| Legal/Compliance | Regulatory text, stored-credential consent |
+| Partner/Supplier management | Vendor contracts and quotas, including cancellation penalties |
+| Owning engineering team | SLOs, on-call |
 
 ## 5. Tax service
 
@@ -522,8 +599,10 @@ ReserveInventory
 AuthorizePayment
 ConfirmVendor
 CapturePayment
+VoidPayment
 ReleaseInventory
 RefundPayment
+CancelVendorBooking
 ```
 
 Events report facts:
@@ -533,8 +612,12 @@ InventoryReserved
 PaymentAuthorized
 VendorConfirmed
 PaymentCaptured
+PaymentCaptureFailed
+PaymentCaptureUnknown
 ReservationExpired
 ```
+
+`ConfirmVendor` is the saga pivot (Part B §4). `PaymentCaptureFailed` and `PaymentCaptureUnknown` trigger forward recovery (same-key retry, reconciliation, reauthorization, or a new payment method while the order shows `ACTION_REQUIRED`) before any `CancelVendorBooking`.
 
 Use correlation/workflow IDs. Consumers deduplicate event IDs and validate current expected state.
 
@@ -589,7 +672,7 @@ With indexes, ledger, replication, and audit, plan for multiple TB/day. This req
 1. Receive request with idempotency key.
 2. Persist transaction intent.
 3. Call external approval service with stable reference.
-4. On approval, record held amount, `authorization_expires_at`, `APPROVED_HELD`, and an outbox row in one local transaction.
+4. On approval, record held amount, `auth_expires_at`, `APPROVED_HELD`, and an outbox row in one local transaction.
 5. On denial, record `DECLINED` and its outbox row in one local transaction.
 6. On timeout, record `APPROVAL_UNKNOWN` and resolve before batching.
 7. Publish from the transactional outbox/CDC stream. If the process dies after the provider response but before the local update, status lookup/reconciliation resolves the stable external reference.
@@ -648,6 +731,8 @@ Define:
 
 At cutoff, record a high watermark per input partition. The batch includes approved events up to that watermark. New events are not allowed to drift into an already sealed batch.
 
+Define watermarks on a commit-ordered source (a CDC position, or per-partition Kafka offsets read with `isolation.level=read_committed`), never on an insert-time database sequence: a lower value can commit after the watermark is recorded and be silently skipped. Record the per-partition watermarks in the batch manifest.
+
 If the external approval hold cannot remain valid until daily processing, the prompt's workflow is infeasible as stated: use a shorter batch/capture window or a provider-supported renewal/reauthorization step. Never submit an expired authorization as though funds are still held.
 
 ## 6. Deterministic batch generation
@@ -674,7 +759,7 @@ Generation is restartable:
 - Parallel transmission within provider constraints.
 - Persist sent/acknowledged state.
 - Retry missing acknowledgments with same ID.
-- Treat timeout as unknown; query status before resubmitting if provider cannot deduplicate.
+- Treat timeout as unknown; query status before resubmitting if provider cannot deduplicate. A status/search miss is not proof of absence (search can lag; see Part A §8): keep the item unknown until reconciliation resolves it.
 - Reconcile provider accepted/rejected lines, totals, and settlement.
 
 ## 8. Failure scenarios
@@ -716,9 +801,9 @@ Evidence for this prompt is a terse public Staff interview snippet with no const
 
 ## 2. Invariants
 
-1. Confirmed redemptions never exceed campaign count or money budget.
+1. Confirmed redemptions never exceed campaign count or money budget. Budget and per-account usage belong to `campaign_id`, never to a rule version; publishing a new version never creates budget or resets per-account limits.
 2. One checkout/idempotency key cannot consume capacity twice.
-3. Eligibility and calculation use one immutable campaign version.
+3. Eligibility and calculation use one immutable campaign version; the version selects rules only.
 4. Cancellation/refund capacity policy is explicit.
 5. Displayed discount may be advisory; checkout reservation is authoritative.
 
@@ -752,30 +837,31 @@ The service recalculates from trusted basket/order data. Do not accept a client-
 campaign_version(
   campaign_id, version, code_hash,
   effective_from, effective_to,
-  eligibility, discount_policy,
-  count_budget, money_budget_minor, budget_currency,
-  status
+  eligibility, discount_policy, stacking_policy,
+  status                     -- rules only; no budget per version
 )
 
 campaign_budget(
-  campaign_id, version,
+  campaign_id,               -- never keyed by version
+  budget_currency,
+  count_budget, money_budget_minor,
   remaining_count,
   remaining_money_minor,
-  budget_currency,
-  row_version
+  row_version,
+  PRIMARY KEY(campaign_id, budget_currency)
 )
 
 campaign_account_usage(
-  campaign_id, version, account_id,
+  campaign_id, account_id,
   reserved_count,
   redeemed_count,
   row_version,
-  PRIMARY KEY(campaign_id, version, account_id)
+  PRIMARY KEY(campaign_id, account_id)
 )
 
 coupon_reservation(
   reservation_id,
-  campaign_id, campaign_version,
+  campaign_id, campaign_version,   -- version = rules applied (audit)
   account_id, checkout_id,
   discount_minor,
   state,
@@ -785,14 +871,14 @@ coupon_reservation(
 )
 
 redemption(
-  reservation_id, order_id, redeemed_at, amount_minor
+  reservation_id, order_id, campaign_version, redeemed_at, amount_minor
 )
 ```
 
 Indexes/constraints:
 
 - Unique active code lookup.
-- Unique `(campaign_id, campaign_version, checkout_id)` to prevent one checkout reserving twice.
+- Unique `(campaign_id, checkout_id)` to prevent one checkout reserving twice, even across rule versions.
 - Unique idempotency key.
 - Expiry scanner index.
 
@@ -814,13 +900,14 @@ SET remaining_count = remaining_count - 1,
     remaining_money_minor = remaining_money_minor - :discount,
     row_version = row_version + 1
 WHERE campaign_id = :campaign
-  AND version = :version
   AND budget_currency = :budget_currency
   AND remaining_count >= 1
   AND remaining_money_minor >= :discount;
 ```
 
 The account-usage update and budget update must succeed in the same transaction; a prior read alone is race-prone. For multi-currency campaigns, use an independently capped budget per currency instead of mixing minor units.
+
+Publishing version N+1 changes rules only; the budget row and per-account usage carry over. A genuinely new budget means a new campaign; a top-up is an explicit, audited budget adjustment.
 
 One hot campaign budget row can bottleneck. Options:
 
@@ -830,6 +917,13 @@ One hot campaign budget row can bottleneck. Options:
 - Return unused allocation on campaign close/rebalance.
 
 Never use an eventually consistent counter if overspend is forbidden.
+
+### Stacking rules
+
+- Each campaign version declares `EXCLUSIVE` or `STACKABLE` plus a stacking group; an exclusive coupon combines with nothing, and at most one coupon applies per group.
+- Apply coupons in a fixed, documented order versioned with the rules (for example, item-level before basket-level, then priority, then campaign ID as a stable tie-break).
+- Enforce caps: a per-coupon maximum, a total-discount cap per order, and a floor so the payable amount never drops below zero or a minimum charge; compute in minor units with one documented rounding rule.
+- Reserve all stacked coupons in one transaction: all or none.
 
 ## 6. Reservation/redemption
 
@@ -881,7 +975,8 @@ Alert on any divergence.
 - Ledger balance property tests.
 - Reconciliation with missing, duplicate, amount/currency mismatch.
 - Batch deterministic replay/checksum.
-- Coupon concurrent final-budget race and expiry/payment race.
+- Coupon concurrent final-budget race and expiry/payment race; a new rule version mid-campaign keeps budget and per-account usage.
+- Authorization expiry before capture, reauthorization, capture soft decline/unknown, 3DS abandonment, and concurrent partial refunds at the cumulative limit.
 - Load with hot merchant/campaign, not uniform keys.
 - Region/database/provider failover.
 
@@ -894,6 +989,7 @@ Alert on any divergence.
 - Ledger imbalance count: must be zero.
 - Reconciliation unmatched amount/count and age.
 - Compensation/refund/void backlog.
+- Authorizations near `auth_expires_at`; capture failed/unknown count and age.
 - Batch cutoff/build/send/ack/reject.
 - Coupon budget remaining/reserved/redeemed and invariant divergence.
 
@@ -902,6 +998,7 @@ Alert on any divergence.
 Page on:
 
 - Rapid rise in unknown outcomes.
+- Near-expiry authorization backlog (capture or reauthorization at risk).
 - Ledger imbalance.
 - Reconciliation divergence past SLA.
 - Provider-wide failure/circuit open with no route.
@@ -914,5 +1011,5 @@ Do not page solely on normal declines or traffic volume.
 
 # Part G — Two-minute final summary
 
-> I would model payment as a durable state machine backed by idempotency records, immutable attempts, a balanced ledger, and an outbox. Provider timeouts create an unknown state that webhooks, status queries, and reconciliation resolve; I would never fail over to a second provider after an ambiguous authorization because that can double charge. For multi-party payments, I prefer one customer charge and internal ledger splits, then idempotent payouts, rather than pretending external systems share a transaction. Order coordination uses an explicit saga with owned domain services and compensations. At 10,000 TPS daily batching, deterministic manifests, partition high watermarks, immutable chunks, checksums, and provider acknowledgments make generation and replay safe.
+> I would model payment as monotonic money facts plus separate operation attempts, each with its own provider idempotency key, backed by idempotency records, a balanced ledger, and an outbox. Provider timeouts create an unknown state that webhooks, status queries, and reconciliation resolve; I would never fail over to a second provider after an ambiguous authorization because that can double charge. Every authorization stores `auth_expires_at`; an expiry scanner captures or reauthorizes in time, and capture failure after the vendor-confirmation pivot has an explicit recovery path. For multi-party payments, I prefer one customer charge and internal ledger splits, then idempotent payouts, rather than pretending external systems share a transaction. Order coordination uses an explicit saga with owned domain services and compensations. At 10,000 TPS daily batching, deterministic manifests, partition high watermarks, immutable chunks, checksums, and provider acknowledgments make generation and replay safe.
 
