@@ -150,7 +150,7 @@ sequenceDiagram
 - Duplicate result events: event identity/version.
 - Booking timeout: unknown state and supplier status lookup.
 - Payment success/supplier failure: void/refund compensation.
-- Capture fails after ticketing: retry soft declines with the same idempotency key (reconcile unknowns), reauthorize if expired, else request a new payment method before a deadline; only then cancel/void the ticket (penalty possible), release, and notify; high value → manual review.
+- Capture fails after ticketing: retry soft declines as a new capture attempt with a new idempotency key (reconcile unknowns under the original key), reauthorize if expired, else request a new payment method before a deadline; only then cancel/void the ticket (penalty possible), release, and notify; high value → manual review.
 
 ## 14. Consistency/availability
 

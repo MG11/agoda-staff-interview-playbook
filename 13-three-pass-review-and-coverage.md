@@ -120,7 +120,7 @@ Scope: every chapter, all 24 standalone answers, and `code-review-example/` at `
 - **E2 (P0):** offers in another currency were ranked against the query currency; such a response now fails closed with `InvalidSupplierResponseError` and is not cached.
 - **E3 (P0):** insert-time sequences can commit out of order, so the cursor feed could skip committed changes; feeds now page by a commit-ordered `feed_seq` with a closed watermark and `410 Gone` resync.
 - **E4 (P1):** the deadline started after the cache read and cache writes were unbounded; the deadline now starts first and every cache call is budgeted.
-- **E5 (P1):** the payment state machine allowed `CAPTURED → FAILED`; money facts, operation attempts, and the review hold are now modeled separately.
+- **E5 (P1):** the payment state machine allowed `CAPTURED → FAILED`; money facts, operation attempts, and the review hold are now modeled separately. A post-commit review also corrected same-key retries after definite capture failures: only a resend of an unknown outcome reuses its key, and a retry after a definite failure or soft decline is a new attempt with a new key.
 - **E6 (P1):** a new coupon campaign version reset the budget and per-account limits; both are now keyed by `campaign_id` only.
 - **E7 (P1):** token buckets were presented as hard daily quotas; hard caps now use an atomic per-billing-day counter with reserve/commit and leased chunks, and buckets only smooth.
 - **E8 (P1):** KV writes lacked causal context; `get` returns `{values[], context}` and `put`/`delete` carry it.

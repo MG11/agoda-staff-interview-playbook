@@ -155,7 +155,7 @@ On timeout after send, store `UNKNOWN`; query the same provider reference before
 
 - PSP timeout: unknown, lookup/webhook/reconciliation.
 - Decline: soft (insufficient funds, issuer unavailable) vs hard (lost/stolen card, closed account, "do not retry"). Retry only soft declines, with backoff and within network reattempt rules such as Mastercard Merchant Advice Codes (generic/supplemental); a hard decline needs a new payment method.
-- Capture fails or authorization expires: retry with the same key or reauthorize (new operation, own key); otherwise request a new payment method before a deadline, else void and cancel. No liabilities accrue before `CAPTURED`.
+- Capture fails or authorization expires: retry a soft decline as a new capture operation with its own key (a reused key can replay the stored failure) or reauthorize (new operation, own key); otherwise request a new payment method before a deadline, else void and cancel. No liabilities accrue before `CAPTURED`.
 - Tax unavailable: use approved versioned quote policy or keep pending; never invent tax.
 - Capture succeeds, DB response lost: stable key and provider reference recover result.
 - One payout fails: retain liability and retry that instruction; do not reverse unrelated parties automatically.

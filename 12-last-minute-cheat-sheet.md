@@ -121,7 +121,7 @@ AVAILABLE -> HELD -> CONFIRMED
 - Webhook inbox deduplication.
 - Conditional state transitions.
 - Money state is monotonic: `INITIATED → AUTHORIZED → CAPTURED → PARTIALLY_REFUNDED → REFUNDED`; pre-money terminals `DECLINED`, `VOIDED`, `AUTH_EXPIRED`; `FAILED` only before money moves; after capture only refunds/chargebacks.
-- Operation attempts (`AUTHORIZE|CAPTURE|VOID|REFUND`, status `PENDING|SUCCEEDED|FAILED|UNKNOWN`) each have their own provider idempotency key; retries reuse it; `UNKNOWN` -> reconciliation. Review hold is an orthogonal flag.
+- Operation attempts (`AUTHORIZE|CAPTURE|VOID|REFUND`, status `PENDING|SUCCEEDED|FAILED|UNKNOWN`) each have their own provider idempotency key; only a resend of an `UNKNOWN` attempt reuses it (`UNKNOWN` -> reconciliation), and a retry after a definite failure is a new attempt with a new key. Review hold is an orthogonal flag.
 - Capture policy says when capture happens and who owns it (Payments with Product; Finance signs off).
 - Store `auth_expires_at` per authorization; prefer the PSP value (e.g., Stripe `payment_method_details.card.capture_before`; Stripe card-not-present: 7 days, except Visa MIT 4 days 18 hours; Stripe docs, retrieved December 3, 2026), else a conservative table owned by Payments Ops. A scanner on `(status, auth_expires_at)` captures or reauthorizes with margin and alerts on near-expiry backlog.
 - Capture status, derived from the latest capture attempt: `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`; unknown is reconciled by provider ID; `Σcaptured ≤ authorized`, `Σrefunded ≤ Σcaptured`.

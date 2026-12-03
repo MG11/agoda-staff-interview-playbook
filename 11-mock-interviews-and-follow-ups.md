@@ -420,6 +420,8 @@ Name the bounded lag, user-visible behavior, monotonic/version semantics, and re
 
 Typed transient errors only, retry-safe operation, same idempotency key, exponential backoff/jitter, bounded attempts and total deadline, per-dependency budget, and metrics. No retry storm.
 
+Reuse the key only to resend an operation whose outcome is unknown. After a definite failure, a deliberate new attempt gets a new key, because the server can replay the stored failure for the old one.
+
 ### Circuit breaker?
 
 Stops calls when success is unlikely, preserving resources. It complements—not replaces—timeouts, bulkheads, quotas, and fallback. Half-open probes are bounded.

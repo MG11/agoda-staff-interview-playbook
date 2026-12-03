@@ -158,7 +158,7 @@ When we are merchant of record, capture only after the ticket is issued; if tick
 - Authorized but ticketing fails: void the authorization (a `VOID` `payment_attempt`; unknown goes to reconciliation); refund only what was captured.
 - Confirmed but local write fails: supplier status reconciliation completes local record.
 - Schedule change: ingest supplier schedule-change messages or PNR sync as versioned events, re-check connections, move to `SCHEDULE_CHANGE_PENDING`, and offer accept, rebook, or refund per carrier policy and applicable passenger-rights rules (confirm with Legal).
-- Multi-supplier itinerary: hold every leg before ticketing any; holds are compensable by release. Ticketing is the pivot: it stops being cleanly compensable once the void window closes. If leg B fails after leg A is ticketed, first recover forward (retry B with the same idempotency key before its `ticket_by`, or rebook B with customer consent); otherwise void A inside its window, else refund under fare rules; unresolved cases go to manual review.
+- Multi-supplier itinerary: hold every leg before ticketing any; holds are compensable by release. Ticketing is the pivot: it stops being cleanly compensable once the void window closes. If leg B fails after leg A is ticketed, first recover forward before B's `ticket_by` (resolve an unknown outcome with B's original idempotency key; after a definite failure, retry with a new key or rebook B with customer consent); otherwise void A inside its window, else refund under fare rules; unresolved cases go to manual review.
 
 ## 14. Consistency/availability
 

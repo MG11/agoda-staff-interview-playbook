@@ -56,7 +56,7 @@ repair after pivot: REAUTH_PENDING, PAYMENT_METHOD_REQUIRED (until payment_deadl
                     VENDOR_CANCEL_PENDING, REFUND_PENDING, MANUAL_REVIEW
 ```
 
-**Pivot = `VENDOR_CONFIRMED`**, the first step that cannot be cleanly compensated (the vendor may refuse or penalize cancellation). Before it, compensate: release inventory, void the authorization. After it, recover forward—retry capture with the same idempotency key, reauthorize, request a new payment method—and only then compensate explicitly by cancelling the vendor booking, possibly with a penalty.
+**Pivot = `VENDOR_CONFIRMED`**, the first step that cannot be cleanly compensated (the vendor may refuse or penalize cancellation). Before it, compensate: release inventory, void the authorization. After it, recover forward—resolve an unknown capture with its original key or retry a soft decline with a new key, reauthorize, request a new payment method—and only then compensate explicitly by cancelling the vendor booking, possibly with a penalty.
 
 ## 6. API
 
@@ -164,7 +164,7 @@ Deadlines nest: the inventory hold must outlive authorize + vendor confirmation 
 - Inventory reserved, payment declines: release reservation.
 - Payment authorized, vendor fails (before the pivot): void authorization/release.
 - Vendor confirmed, capture fails or is unknown (after the pivot)—a first-class path:
-  1. Retry soft declines with the same idempotency key; resolve `CAPTURE_UNKNOWN` by the known provider ID before any retry.
+  1. Resolve `CAPTURE_UNKNOWN` by the known provider ID before any retry (a resend reuses its key); retry a soft decline as a new capture attempt with a new key, because a reused key can replay the stored failure.
   2. If `auth_expires_at` has passed, reauthorize (a new attempt with its own key; it can be declined).
   3. `PAYMENT_METHOD_REQUIRED`: ask the customer for a new payment method before `payment_deadline_at`.
   4. Otherwise cancel the vendor booking (penalty possible), void any remaining authorization, release inventory, and notify the customer.

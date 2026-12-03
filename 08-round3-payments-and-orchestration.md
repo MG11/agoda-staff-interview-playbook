@@ -516,7 +516,7 @@ Example:
 
 If vendor confirmation fails after authorization, void the authorization. If void is unknown, remain `VOID_PENDING` and reconcile. If capture fails after the pivot, follow the capture-failure path below rather than cancelling the vendor booking first.
 
-**Pivot:** step 3 is the first step that cannot be cleanly compensated, because a confirmed vendor booking may carry a cancellation penalty. Steps 1–2 compensate (release, void). After the pivot, use forward recovery first (retry with the same idempotency key, reauthorize, request a new payment method before a deadline) and only then explicit compensation: cancel the confirmed vendor booking (possibly with a penalty), release, notify, and send high-value cases to manual review.
+**Pivot:** step 3 is the first step that cannot be cleanly compensated, because a confirmed vendor booking may carry a cancellation penalty. Steps 1–2 compensate (release, void). After the pivot, use forward recovery first (resolve an unknown capture with its original key, retry a soft decline as a new capture attempt with a new key, reauthorize, request a new payment method before a deadline) and only then explicit compensation: cancel the confirmed vendor booking (possibly with a penalty), release, notify, and send high-value cases to manual review.
 
 ### Capture lifecycle (canonical)
 
@@ -524,7 +524,7 @@ If vendor confirmation fails after authorization, void the authorization. If voi
 - **Authorization expiry:** store `auth_expires_at` per authorization. Prefer the PSP value (for example, Stripe `payment_method_details.card.capture_before`); otherwise use a conservative table owned by Payments Ops.
 - **Example windows (Stripe docs, retrieved December 3, 2026):** card-not-present — Visa 7 days CIT / 5 days MIT (Stripe's exact MIT window is 4 days 18 hours); Mastercard, Amex, Discover 7 days. Card-present — Mastercard, Amex, Discover 2 days. Extended authorization only where eligible. Network maximums (for example, lodging pre-/estimated authorizations) can differ from PSP limits (secondary sources; confirm with the acquirer).
 - **Expiry scanner:** on index `(status, auth_expires_at)`, select `AUTHORIZED` payments within a safety margin of `auth_expires_at` and capture or reauthorize them; alert on a near-expiry backlog.
-- **Capture states:** `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`, derived from the capture attempt. Retries reuse the same idempotency key; unknown is reconciled by the known provider ID.
+- **Capture states:** `CAPTURE_PENDING → CAPTURED | CAPTURE_FAILED | CAPTURE_UNKNOWN`, derived from the capture attempt. Unknown is reconciled by the known provider ID, and any resend reuses that attempt's idempotency key. A retry after a definite failure or soft decline is a new capture attempt with a new key, because a reused key can replay the stored failure (Stripe API v1 saves and replays the first response for a key, including `500` errors; Stripe docs, retrieved December 3, 2026).
 - **Invariants:** `Σcaptured ≤ authorized`, `Σrefunded ≤ Σcaptured` (Part A §6).
 - **Capture-failure path:**
   1. Retry soft declines (Part A §9) or resolve unknown outcomes.
@@ -617,7 +617,7 @@ PaymentCaptureUnknown
 ReservationExpired
 ```
 
-`ConfirmVendor` is the saga pivot (Part B §4). `PaymentCaptureFailed` and `PaymentCaptureUnknown` trigger forward recovery (same-key retry, reconciliation, reauthorization, or a new payment method while the order shows `ACTION_REQUIRED`) before any `CancelVendorBooking`.
+`ConfirmVendor` is the saga pivot (Part B §4). `PaymentCaptureFailed` and `PaymentCaptureUnknown` trigger forward recovery (reconciliation or a same-key resend while the outcome is unknown, a new-key retry after a soft decline, reauthorization, or a new payment method while the order shows `ACTION_REQUIRED`) before any `CancelVendorBooking`.
 
 Use correlation/workflow IDs. Consumers deduplicate event IDs and validate current expected state.
 
