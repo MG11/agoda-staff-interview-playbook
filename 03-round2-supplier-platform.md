@@ -4,6 +4,60 @@ This is the highest-value Round 2 preparation. It covers the reported supplier-b
 
 **These are separate interview scenarios, not successive stages of one system.** Each part below links its respective source and restates what was asked. The solutions are practice synthesis, not Agoda's internal architecture; estimates, SLOs, and technology choices are assumptions unless explicitly identified as reported constraints.
 
+## Start here: understand the story before the terminology
+
+Read **Part A only** on your first pass. Parts B-E are different questions, not extra steps you must add to Part A.
+
+Imagine Sunrise Hotels sells rooms through Agoda:
+
+1. A customer books a Sunrise room on Agoda. Agoda saves booking **B101**.
+2. Sunrise's own reservation system needs B101 so the hotel can prepare for the guest.
+3. Sunrise periodically calls Agoda's API to download its bookings and changes.
+4. The customer later changes the dates or cancels. Sunrise must receive that change too.
+
+**We are designing the supplier's access to booking records, not a room-search engine and not the entire payment/checkout system.** In this scenario, Sunrise asks Agoda for information; Agoda is not querying Sunrise for room offers.
+
+### The original problem in everyday language
+
+Supplier requests use the same internal booking service and database as customer checkout. Think of customer bookings and partner downloads competing at the same service counter. A huge partner download can use resources needed to create customer bookings.
+
+The improved design keeps the original booking database as the trusted record and builds a separate supplier-facing copy for downloads. This is a copy of booking information, **not a second independently managed room inventory**.
+
+### Four questions explain most of the design
+
+| Everyday question | Simple answer | Technical name you will encounter |
+| --- | --- | --- |
+| Can Sunrise see another hotel's bookings? | Check who is calling and restrict every read to that partner | Authentication, authorization, tenant isolation |
+| Can a partner download slow customer checkout? | Bound expensive requests and move partner reads to a separate serving path | Rate/query limits, read replica, read model |
+| Can Sunrise miss a cancellation or date change? | Keep a numbered history of changes and let it resume from its last saved place | Change feed, cursor, checkpoint, tombstone |
+| What if the copy is late or a process crashes? | Track progress, replay unfinished work, and compare the copy with the trusted records | Freshness, retry, reconciliation |
+
+### Small glossary: translate the terms instead of memorizing them
+
+| Term | Plain meaning in this question |
+| --- | --- |
+| Supplier / partner / tenant | The external business whose bookings we are serving; Sunrise is one tenant |
+| Source of truth / primary | The authoritative booking database; the supplier copy does not override it |
+| OLTP | Online transaction processing: the database workload that creates and updates bookings |
+| Invariant | A rule that must always hold, such as "one supplier cannot read another's bookings" |
+| Read replica | A database-maintained copy used for reads; it usually follows the primary's schema |
+| Projection / read model | A deliberately shaped, supplier-safe copy built from booking changes |
+| Event / change feed | A record that something changed, such as "B101 is now cancelled"; a feed orders those records |
+| Outbox | A table storing messages to publish, saved in the same database transaction as the booking change |
+| CDC | Change Data Capture: reading committed database changes from its log and forwarding them |
+| Cursor / checkpoint | A bookmark for continuing; the API cursor and the background worker's checkpoint serve different readers |
+| Tombstone | An explicit deletion marker so a supplier knows to remove a previously downloaded record |
+| Idempotent | Repeating an operation has no additional effect, such as applying B101 version 3 twice |
+| Eventual consistency | The supplier copy catches up after a delay; it is not guaranteed to show a write immediately |
+| SLO | Service Level Objective: a measurable target for success rate, response time, or freshness |
+| Reconciliation | Checking whether the supplier copy matches the authoritative booking records and repairing differences |
+
+### Suggested first reading
+
+Start with this story, then read [the detailed architecture walkthrough](#read-the-hld-as-two-flows-not-one-long-request). Return to the prioritized findings afterward: each one protects part of the story you now understand. Leave bootstrap, partitioning, and detailed capacity estimates until the basic flows are clear.
+
+Do not assume every box is required on day one. At the reported traffic, a bounded, authorized API with a monitored replica may be a practical first improvement. The full diagram explains a stronger isolation/recovery design and its additional complexity.
+
 ---
 
 # Part A — Master answer: external supplier bookings API
@@ -381,6 +435,26 @@ Do not promise exactly-once delivery over HTTP. Promise ordered, replayable, at-
 
 ## 5. Target architecture
 
+### Read the HLD as two flows, not one long request
+
+**HLD means High-Level Design:** the major components, their responsibilities, and how information moves between them. The diagram below is a proposed solution, not a reproduction of Agoda's internal architecture.
+
+There are two separate activities:
+
+**Flow A: maintain the supplier copy in the background.** Customer checkout saves a booking and an outbox message together. CDC forwards committed messages into Kafka. A projector reads them and updates the supplier copy plus its progress checkpoint.
+
+**Flow B: answer a supplier request.** Sunrise passes gateway and identity checks. The supplier API enforces its quota and reads the already-built copy. It does **not** run checkout, CDC, Kafka, or the projector as part of each request.
+
+This distinction is the most important way to read the diagram. The background flow prepares the data; the request flow retrieves it.
+
+### Diagram legend
+
+- Boxes represent services/workers; cylinder-shaped nodes represent data stores.
+- Solid arrows show calls or database access. A read arrow points from the caller to the store, even though the data comes back in the response.
+- Dashed arrows show background change propagation; the customer and supplier do not wait for the entire propagation pipeline.
+- A grouped database boundary marks writes that must commit together. It does not mean every component belongs to one giant transaction.
+- The quota branch is a check: the API must receive permission before executing the serving-store query. It is not an optional side activity.
+
 ```mermaid
 flowchart LR
     subgraph BookingDB[Booking OLTP transactional boundary]
@@ -408,6 +482,114 @@ flowchart LR
     Reconciler[Reconciliation Job] --> Primary
     Reconciler --> Serving
 ```
+
+### Every component, in plain language
+
+| Diagram component | What it does | Why it exists |
+| --- | --- | --- |
+| Checkout / Internal Booking API | Creates, changes, and cancels authoritative bookings | This is the existing business write path; suppliers do not write through the read API |
+| Booking tables / Primary | Stores the trusted booking state, such as B101 being confirmed or cancelled | All derived copies must agree with these committed records |
+| Outbox table | Stores a message about the booking change in the same local transaction | Prevents the gap where a booking saves but its change message is never durably recorded |
+| CDC | Reads committed outbox changes from the database log and forwards them | Moves changes out of the primary without making checkout synchronously call every downstream component |
+| Kafka booking change log | Retains change messages for consumers and replay; groups related messages by supplier | Buffers temporary consumer outages and provides an ordered processing path within each partition |
+| Serial projector per partition | Reads events one at a time within its assigned partition, maps allowed fields, and updates the supplier store | Builds the partner-facing model and assigns safe feed sequence numbers |
+| Projection + change feed | Stores both the latest supplier-safe booking view and immutable ordered changes | Latest state answers browse queries; change history lets a partner learn what changed since its last sync |
+| Projection checkpoint | Records how far the worker has processed the source and assigned feed sequences | After a crash, the worker can resume safely rather than guess which changes it saved |
+| External supplier | Sunrise's reservation software, which calls the API | This is the client whose local records must stay aligned with Agoda |
+| WAF / API Gateway | Receives external traffic, routes it, and applies configured edge protections | Creates an external entry boundary; WAF means Web Application Firewall, not booking-level authorization |
+| OAuth2 + mTLS / Policy | Validates client identity and permissions; mTLS can additionally validate a partner's certificate | Establishes which supplier and operations are allowed; OAuth2 client credentials suits machine-to-machine access |
+| Supplier Booking API | Validates filters/cursors, applies tenant restrictions, and returns the external response contract | Keeps partner-facing behavior separate from internal booking implementation |
+| Per-supplier quota | Decides whether this partner may make another request under its configured limits | Prevents one partner from consuming disproportionate capacity; range and execution limits still apply |
+| Partner Config Cache | Holds frequently used partner settings, such as enabled status, quota plan, and schema policy | Avoids repeated configuration lookups; it is not the booking store and its refresh/revocation policy must be defined |
+| Reconciliation job | Periodically compares source and derived records at meaningful cutoffs and repairs discrepancies | Detects missing/wrong data that transport retries alone cannot detect |
+
+The authentication box represents a logical stage; it can be implemented at the gateway or service rather than requiring a separately deployed service. The worker checkpoint and serving data should share a transactional boundary, even if drawn as separate storage nodes.
+
+### Walkthrough 1: a new booking reaches Sunrise
+
+1. **Customer creates B101.** Checkout prepares the booking record and an event containing booking identity, supplier S17, version 1, and the change operation.
+2. **Booking and outbox commit together.** Both save, or neither saves. If the booking transaction fails, do not emit a successful-booking event.
+3. **The customer receives the checkout result.** For this propagation design, checkout does not wait for Kafka or Sunrise to download the record. Supplier-side reservation/payment steps belonging to checkout are outside this read-model discussion.
+4. **CDC forwards the committed outbox event.** Database log position, or LSN, means "where this change is in the source log." LSN stands for Log Sequence Number.
+5. **Kafka retains the message.** Using `supplier_id` as a partition key routes that supplier's changes to its assigned ordered stream. The source pipeline must preserve the intended source order; choosing a Kafka key alone cannot repair upstream reordering.
+6. **The projector builds the supplier record.** It copies allowed fields and applies B101 version 1. It also appends a feed entry, for example sequence 101 for S17.
+7. **The projector saves data and progress together.** The projection update, feed entry, and checkpoint commit atomically in the read store. Source-event deduplication and version checks make replay safe.
+8. **Sunrise asks for its next changes.** The supplier API returns B101 from the read store after identity, quota, tenant, and cursor checks.
+9. **Sunrise applies the result and saves its bookmark.** It must save the checkpoint only after the returned page has been applied durably.
+
+**Why the delay?** Steps 4-7 run asynchronously. Immediately after checkout, the supplier copy may still show the previous state. This is the eventual-consistency trade-off, not proof that the booking failed.
+
+### Walkthrough 2: Sunrise fetches a page
+
+Suppose Sunrise has applied changes through sequence 100:
+
+```http
+GET /v1/booking-changes?after=<S17-checkpoint-for-100>&limit=200
+Authorization: Bearer <Sunrise-token>
+```
+
+1. The gateway receives the request and routes it.
+2. Authentication validates the token; policy establishes that the caller is S17 and may read bookings.
+3. The API validates limits and the cursor. It must not accept an S18 cursor with an S17 token.
+4. The quota check allows or rejects the request before the expensive read.
+5. On the first page, the API captures the highest fully published sequence for S17, for example 120. It reads changes after 100 through 120 and keeps that upper bound in subsequent page cursors.
+6. The response contains partner-safe changes, the next bookmark, and meaningful freshness information. New changes 121 onward wait for the next sync pass, keeping this pass bounded.
+7. Sunrise applies each change using booking identity/version and then saves the returned checkpoint.
+
+**No primary-database access is needed for this normal read.** The gateway, identity stage, and API are the request path; the background pipeline has already prepared the records.
+
+### Walkthrough 3: a cancellation must not disappear
+
+Checkout changes B101 to `CANCELLED`, version 2, and saves its outbox message. The pipeline updates the latest-state projection and appends a new feed record, for example S17 sequence 121.
+
+Sunrise's next sync receives B101 version 2 and cancels its local reservation. It does not need to download all bookings and guess why B101 disappeared.
+
+**Cancellation and deletion are different.** A cancellation normally remains an auditable booking with cancelled status. A permitted physical deletion requires a deletion marker, or tombstone, in the change feed so Sunrise can remove its old local copy. Both need identity/version and a documented retention policy.
+
+### Two bookmarks that are easy to confuse
+
+| Bookmark | Who uses it? | What it means |
+| --- | --- | --- |
+| Projector checkpoint | Agoda's background worker | "I have saved source events through this position into the read store" |
+| Supplier sync checkpoint / cursor | Sunrise's API client | "I have applied supplier feed changes through this sequence" |
+
+Sunrise does not consume the worker's raw database LSN as its public API contract. The API exposes its own opaque, tenant-bound feed bookmark.
+
+The source pipeline must retain enough history for worker recovery, and the supplier feed must retain enough history for the supported partner-offline window. These are separate retention promises.
+
+### Walkthrough 4: what happens when something fails?
+
+| Failure | What the user or supplier sees | How recovery works |
+| --- | --- | --- |
+| Primary booking transaction fails | No successful booking commit for this operation | Booking and outbox roll back together; checkout handles the failure |
+| CDC or Kafka delivery is unavailable | New supplier data becomes delayed while committed booking changes remain in the source | Recover from retained source history; watch lag and source-log storage pressure |
+| Projector crashes before its read-store transaction commits | That batch is not published | Restart from the stored checkpoint and replay the batch |
+| Projector commits but crashes before acknowledging Kafka | Messages may be delivered again | Event deduplication, booking-version checks, and atomic checkpoint updates prevent duplicate feed publication |
+| Supplier API response is lost | Sunrise cannot assume it received/applied the page | Retry from its last durable checkpoint and deduplicate repeated booking versions |
+| Read store is unavailable or too stale | A documented unavailable/too-stale response when the freshness contract cannot be met | Recover the serving path; do not silently send all supplier reads to checkout's primary |
+| A mapping bug produces wrong supplier records | HTTP may still return success despite incorrect data | Fix the mapper, reconcile, and replay/backfill with controlled versioning; retries alone do not fix a deterministic bug |
+
+The outbox and Kafka are not unlimited safety nets. If delivery remains broken long enough to exceed log retention or exhaust storage, intervention and coordinated recovery are required.
+
+### Why the boxes are separate
+
+**Outbox versus Kafka:** The outbox makes recording a booking and its pending message atomic inside one database. Kafka distributes and retains published events. A normal database transaction cannot also guarantee an independent Kafka write without additional coordination; that is why simply "save the booking, then publish" has a failure gap.
+
+**Latest projection versus change feed:** The projection answers "What is B101 now?" The feed answers "What changed since my last download?" Overwriting the current row is not enough to guarantee that a supplier sees intermediate changes or deletions.
+
+**Projector versus supplier API:** The projector prepares data continuously; the API reads it when requested. Separating them keeps partner request latency independent of processing every source event on demand.
+
+**Reconciliation versus retry:** Retry repeats interrupted work. Reconciliation checks whether the result is actually right, including omissions or mapping bugs.
+
+### The trade-off and the simplest way to explain it
+
+The full design adds workers, logs, a read store, checkpoints, and operational work. In return, suppliers get an independent, recoverable reading path and a stable external schema. It does not eliminate every checkout risk: outbox writes and source-log retention still consume primary resources and must be monitored.
+
+At roughly 100 requests/minute, explain a simpler first phase before proposing the full pipeline: tenant-safe API, bounded indexed queries, quotas, and a monitored read replica where freshness permits. Introduce the dedicated read model when stronger isolation, change-feed guarantees, or contract independence justify its cost.
+
+**Plain-language interview explanation:**
+
+> Customer bookings stay in the main database. Every committed booking change also records a message. Background workers use those messages to maintain a supplier-safe copy and a numbered change history. Suppliers read only that copy, using their own identity and a bookmark. We monitor how far behind the copy is and reconcile it against the main records. This protects the checkout read workload and makes supplier sync recoverable, at the cost of some delay and more components.
 
 ### Why a CDC-fed read model
 
