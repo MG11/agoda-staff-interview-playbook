@@ -1,5 +1,29 @@
 # Last-Minute Cheat Sheet
 
+## Start in 60 seconds
+
+This is a recall aid, not a script to recite. Choose one scenario: **Palm Hotel
+downloads booking changes**; do not mix it with Agoda querying flight suppliers.
+Use the relevant order below, then name the hardest correctness rule and failure.
+The round patterns are reported, not guaranteed; numeric design targets are assumptions unless labeled.
+
+| Recall word | Plain meaning / say this |
+| --- | --- |
+| Invariant / source of truth | Unbreakable rule / authoritative record: “Palm sees only its own bookings.” |
+| Cursor / CDC | Client bookmark / capture committed changes: “Resume without losing cancellations.” |
+| Idempotency / unknown | Same operation has one effect / outcome not known: “Timeout is not proof of failure.” |
+| Bulkhead / reconciliation | Isolated capacity / compare and repair: “One slow supplier cannot exhaust all workers.” |
+| SLI / SLO / SLA | Measurement / internal target / external agreement; define population and window |
+| Error budget | Allowed SLO failure, not permission for tenant leakage or double charging |
+
+**Reasoning:** 100/min ≈1.7 QPS → bound pages and measure DB work before sharding.
+**Mistake → fix:** “cache for an hour” → define allowable age; revalidate authoritative booking inventory.
+**Trade-off:** replica is simpler initially; CDC projection improves isolation but adds lag/replay operations.
+
+Need more than recall? [Explained Staff script](02-staff-level-answer-framework.md),
+[worked follow-ups](11-mock-interviews-and-follow-ups.md), [source/evidence selection](sources.md).
+For DSA or LLD, use [the correct format](00-complete-interview-framework.md), not the HLD checklist.
+
 ## Round 2 order
 
 ```text

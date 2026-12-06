@@ -1,5 +1,63 @@
 # Staff-Level Answer Framework
 
+## Beginner entry: turn a checklist into a chain of decisions
+
+Use this chapter after [choosing DSA, LLD, HLD, or code review](00-complete-interview-framework.md).
+The scripts below primarily guide platform/system design, not algorithm coding or
+class implementation. “Staff” depth means defending correctness, operations, and
+cross-team decisions; it does not mean choosing the most complicated technology.
+
+**Practice story:** Palm Hotel needs booking B88's cancellation without slowing
+customer checkout. The hotel is the **actor** reading data; checkout writes the
+authoritative booking; partner/API engineers own the external contract; the on-call
+team operates it. Product and partner management agree acceptable freshness.
+
+| Step | Plain-language action | Example reasoning |
+| --- | --- | --- |
+| Clarify | Ask what changes your design | “May Palm receive a cancellation 30 seconds later, or must it see it immediately?” |
+| Establish invariant | State what must never break | “Palm must not read another hotel's guest data.” |
+| Estimate | Work out which resource is threatened | “1.7 requests/s is small, but an unlimited export may scan millions of rows.” |
+| Define contract | Say exactly what caller and service promise | “Authenticated Palm receives bounded pages and a resumable bookmark.” |
+| Draw HLD | Assign component and data ownership | “Booking DB owns truth; the partner read store is a derived copy.” |
+| Trace flows | Explain normal work, then interruption | “A cancellation is committed; the projector publishes it; Palm resumes its feed.” |
+| Verify and evolve | Prove safety before changing traffic | “Compare old/new results, canary Palm, watch lag, keep a rollback path.” |
+
+Numbers in this story are illustrative unless explicitly reported below. An **SLO**
+is a measured target, not a guarantee that every request meets it. **OLTP** is the
+transactional booking workload. **CDC** captures committed database changes.
+A **projection** reshapes those changes for partner reads; **reconciliation** compares
+the copy with authoritative records and repairs divergence.
+
+### Walk an HLD rather than reciting component names
+
+Use the existing [supplier HLD walkthrough](03-round2-supplier-platform.md#read-the-hld-as-two-flows-not-one-long-request).
+Read it as two flows: Palm → gateway → API → read store is retrieval;
+checkout → booking store/outbox → capture/projector → read store is background propagation.
+Palm's request does not trigger checkout or run the whole CDC pipeline.
+Explain each box's job, what state survives its crash, and the next recovery action.
+In LLD, instead describe class responsibilities and calls; do not turn every class into a deployed service.
+
+### A defensible answer and its rejected alternative
+
+> I recommend bounded, tenant-authorized reads on a monitored replica as an initial
+> improvement at this request rate. A separate projection gives stronger schema
+> and workload isolation, but introduces lag, replay, and reconciliation operations.
+> I would move to it when measured checkout impact or external-schema requirements justify that cost.
+
+That is a recommendation with an alternative and a trigger. “Use microservices
+because they scale” is not. Similarly, “retry” is incomplete: for a read it may
+restore availability; for a timed-out booking it may duplicate a remote effect.
+Use a stable operation identity and status lookup/reconciliation for uncertain writes.
+
+**Practice drill:** speak the first table in two minutes, then ask one useful
+checkpoint question. If redirected to code, use observation → impact → minimum fix → test;
+do not insist on finishing an HLD monologue. Keep missing controls as questions
+until supplied code or contracts establish a defect.
+
+Resources: [HTTP semantics in the audited reference index](sources.md#technical-and-regulatory-references--december-3-2026-review),
+[production tests and SLOs](10-production-testing-observability.md), and
+[timed mocks with explained follow-ups](11-mock-interviews-and-follow-ups.md).
+
 ## 1. What each round is testing
 
 ### Round 2: platform, API, and code review

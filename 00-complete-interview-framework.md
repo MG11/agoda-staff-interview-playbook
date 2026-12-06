@@ -2,6 +2,58 @@
 
 This is the default response format for future interview questions in this session and the Agoda preparation resource.
 
+## Beginner entry: choose the job before choosing the template
+
+Imagine a hotel needs software for reservations. The word “booking” does not tell you which answer format to use:
+
+| Request | Your job | What to produce |
+| --- | --- | --- |
+| Find overlapping reservation intervals | DSA: solve one computational problem | Algorithm, Python code, correctness reasoning, complexity |
+| Implement reservation classes in memory | LLD: divide responsibilities inside a program | Class relationships, method contracts, runnable implementation |
+| Serve bookings to many hotel partners safely | HLD: design services, data ownership, and failure behavior | APIs, stores, deployment boundaries, flows, scale and recovery |
+| Explain why existing code returns another hotel's data | Code review: diagnose supplied behavior | Exact observation, business impact, focused fix, regression test |
+
+**DSA** is not a smaller system-design diagram. **LLD** is not HLD with more boxes:
+LLD explains objects and methods; HLD explains independently operated components
+and the contracts between them. Machine coding overlaps LLD but emphasizes a working
+deliverable within the time limit. A conceptual answer explains a mechanism, not a full application.
+These are preparation defaults, not claims that every Agoda interview uses this format.
+
+### How to use the numbered steps
+
+1. Restate the task in ordinary language: “Palm Hotel needs only its own booking changes.”
+2. Choose the format; clarify whether implementation or architecture is requested.
+3. Establish what must remain true. An **invariant** is an unbreakable rule, such as no cross-hotel reads.
+4. Work through the relevant sequence below, explaining why each decision follows from the requirement.
+5. Demonstrate one happy path, one boundary, and one failure; then summarize the trade-off.
+
+For DSA, if the task is to detect overlap, sort intervals by start and compare each
+start with the furthest prior end. Explain whether touching endpoints count as overlap
+before coding; sorting costs O(n log n). For LLD, let a reservation service enforce
+the overlap policy and a repository store records; a class should have one clear responsibility.
+For HLD, let the gateway establish partner identity, the API authorize access, and the
+serving store answer tenant-scoped reads. The authoritative booking store still owns booking changes.
+The [supplier chapter's walkthrough](03-round2-supplier-platform.md#read-the-hld-as-two-flows-not-one-long-request)
+shows that request path separately from background replication.
+
+### Reasoning, mistakes, and trade-offs
+
+- **Mistake:** Draw Kafka and Redis before knowing the task. **Fix:** Identify whether you need
+  interval computation, class design, or a distributed serving path first.
+- **Mistake:** “Authentication makes bookings safe.” **Fix:** Authentication proves caller identity;
+  authorization checks which records that caller may read. Test Palm's identity against another hotel's booking.
+- **Mistake:** Treat all 15 HLD steps as equal-length speeches. **Fix:** Cover the whole system
+  briefly, then spend time on the two hardest risks. At modest traffic, a replica can be a
+  simpler starting point than a CDC projection, but lag and schema coupling remain trade-offs.
+- **Mistake:** Invent a behavioral result. **Fix:** Use an actual experience; state missing
+  measurements honestly. STAR's “Action” explains your contribution, not merely the team's work.
+
+Use [the timed Staff script](02-staff-level-answer-framework.md) for pacing,
+[the code-review chapter](05-round2-code-review.md) for defect reasoning, and
+[the source index](sources.md) to separate prompt evidence from engineering references.
+Official process guidance describes broad expectations; a framework here is a practice tool,
+not official interview scoring or a guarantee of round placement.
+
 ## 1. DSA — Data Structures and Algorithms
 
 **Language:** Python 3  
@@ -189,6 +241,11 @@ Prioritize working code, clear separation, and interview-time feasibility.
 | Build an in-memory rate limiter | Machine coding |
 
 ## Evidence policy
+
+The attachment-access statement below records the initial binary-path limitation.
+The later readable export and dated browser findings are documented in
+[the research map](01-research-and-question-map.md) and [source audit](14-browser-source-audit.md);
+that later access does not imply access to hidden/gated content.
 
 - Distinguish material actually read from public snippets, user-supplied summaries, and supplemental engineering knowledge.
 - Do not claim access to gated/Premium content without having the content.

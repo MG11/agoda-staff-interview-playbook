@@ -2,6 +2,34 @@
 
 Use a timer and speak while drawing. Do not read the model answer during the mock.
 
+## Beginner entry: rehearse reasoning, not a vocabulary list
+
+On your first pass choose Mock A only: Palm Hotel downloads its booking changes.
+On the next pass choose Mock C: Agoda searches external flight suppliers. These
+are different directions of integration, not successive stages of one design.
+The prompts here combine reported themes with practice constraints; use
+[the question map](01-research-and-question-map.md) and [dated audit](14-browser-source-audit.md)
+to check which details are reported. Model answers are recommendations, not official grading.
+
+Run a mock, score the rubric, and redo the weakest five minutes. A score of 2 means
+you explained the decision and its consequence, not that you mentioned the term.
+Use this follow-up pattern: **direct answer → underlying concept → concrete failure
+example → trade-off/test**. If you cannot explain the example, reread the linked chapter.
+
+Quick translations: a **projection** is a serving copy; **SSE** is one-way server
+events over HTTP; **fencing** rejects a stale owner's work; a **saga** is a durable
+multi-step workflow with recovery/compensation; a **ledger** records money movements.
+“Unknown” means a remote effect may exist, not that the operation definitely failed.
+Do not use DSA/LLD templates for these HLD mocks unless the interviewer changes the task.
+
+Resources by mock: [supplier platform](03-round2-supplier-platform.md) for A/B,
+[flight aggregation](06-round3-flight-aggregation.md) for C,
+[booking and flash sales](07-round3-booking-and-flash-sales.md) for D, and
+[payment/orchestration](08-round3-payments-and-orchestration.md) for E.
+The [audited technical index](sources.md#technical-and-regulatory-references--december-3-2026-review)
+links Kafka, saga, fencing, and provider documentation behind these mechanisms;
+none is evidence that a particular technology is mandatory in the interview.
+
 ---
 
 # 1. Self-evaluation rubric
@@ -72,25 +100,49 @@ State:
 
 It couples external availability/load to checkout writes. Even low QPS can issue expensive ranges or retry during incidents. Use a replica as a quick isolation step and a dedicated CDC projection for a stable external schema/failure boundary.
 
+**Concept/example:** workload isolation means separating resources, not merely URL paths.
+Palm's month-long export may consume DB I/O needed for checkout. A replica helps,
+but lag and primary failover remain coupled; test a large export during checkout load.
+
 ### Why not cache everything for one hour?
 
 Bookings are stateful and external clients need incremental freshness. High-cardinality cursor queries have low reuse, and an hour may violate cancellation/change requirements. Cache only where measured and expose age.
+
+**Concept/example:** TTL is cache retention policy, not permission to hide a cancellation.
+B88 cancelled five minutes ago must meet the agreed freshness contract even if a page
+was cached earlier. Shorter TTL reduces staleness but raises source load; measure reuse and age.
 
 ### Why cursor instead of offset?
 
 Offset scans become expensive and insert/delete/update causes skip/duplication. A signed keyset cursor on a unique order seeks through an index and binds the snapshot/filter/tenant.
 
+**Concept/example:** offset says “skip N rows”; keyset says “continue after this ordered key.”
+Deleting a row before page two shifts offsets. Keyset avoids that shift, but a mutable
+list still is not an immutable change feed; test interleaved updates and bind cursor identity.
+
 ### How do you avoid missing an update while paging?
 
 Page by `feed_seq`, a contiguous per-supplier sequence that a single serial projector assigns in CDC commit order—never by an insert-time sequence: if A gets 101 and B gets 102 but B commits first, a reader that checkpoints 102 never sees 101. `watermark_feed_seq` is a closed watermark (nothing at or below it can appear later). Delivery is at-least-once; clients dedupe by `(booking_id, version)`. Tombstones are explicit.
+
+**Concept/example:** a closed watermark is a promise about completeness, not just the
+largest number currently visible. Palm durably applies a page before advancing its
+checkpoint; a crash then may replay duplicates, which is safer than missing B88's cancellation.
 
 ### Read replica or CDC?
 
 Replica is a pragmatic short-term protection at this scale. CDC projection is the long-term external contract because it removes schema and failure coupling and supports replay/redaction. The trade-off is eventual consistency and operational complexity.
 
+**Concept/example:** a replica copies the booking schema; a projection intentionally
+publishes only partner-safe fields. A checkout column rename need not change the
+partner contract. Validate snapshot-to-log handoff and rebuilds before replacing the simpler replica.
+
 ### When would you shard?
 
 When measured storage/IO/recovery/noisy-neighbor or residency limits exceed one cluster—not because 100 requests/minute sounds “distributed.” Partition history first; shard by supplier if the access pattern and skew support it.
+
+**Concept/example:** partitioning organizes data; sharding distributes it across owners.
+One very large hotel can still overload a supplier-key shard. Measure hottest-tenant
+load and restore time; cross-shard operations and rebalancing are real added costs.
 
 ---
 
@@ -121,13 +173,26 @@ When measured storage/IO/recovery/noisy-neighbor or residency limits exceed one 
 
 Return the last snapshot only within a product-approved stale window and label age/completeness; otherwise return explicit unavailability. Never present it as confirmed inventory.
 
+**Concept/example:** fallback is a business policy, not an automatic cache feature.
+A 70-minute-old offer violates a strict one-hour validity limit even during outage.
+Test that boundary; availability cannot silently override freshness or booking correctness.
+
 ### How do you stop a cache stampede?
 
 TTL jitter, per-key single-flight lease, stale-while-revalidate, proactive refresh of hot keys, and global/per-supplier refresh limits.
 
+**Concept/example:** a stampede is many misses triggering the same expensive work.
+If 1,000 users request one expired route, single-flight shares a bounded refresh;
+jitter spreads different keys' expiries. A lease alone needs stale-owner protection;
+stale-while-revalidate is optional when strict freshness forbids stale serving.
+
 ### Why persist results if Redis has a one-hour TTL?
 
 Recovery, late/reconnect reads, auditing/debugging, analytics, and stale fallback. Redis is an acceleration layer, not necessarily the only source for an active search.
+
+**Concept/example:** cache expiry evicts a fast copy; durable retention preserves needed
+session history. Persist only what requirements justify, with retention/privacy limits.
+Do not use “durable” to mean offers stay bookable forever; validity still expires.
 
 ---
 
@@ -147,6 +212,22 @@ supplier responses -> normalize -> result log -> aggregator -> session/event log
                                                         -> SSE gateway -> client
 ```
 
+### Read this whiteboard as scheduling plus result delivery
+
+The gateway authenticates; the session API gives the search a stable identity.
+Cache/session is the fast read path, not the only durable state. The planner chooses
+supplier work and reserves quotas; the durable queue retains unfinished tasks.
+Connector pools isolate protocols and concurrency while suppliers remain external dependencies.
+Normalization makes products comparable; the result log retains accepted responses;
+the aggregator merges them into resumable session events. SSE delivers updates to the client.
+
+**Happy path:** create session → enqueue tasks → persist normalized supplier result
+→ aggregate/persist sequenced update → stream it. **Failure path:** connector or
+aggregator crashes → redeliver durable work → dedupe by identity/version → replay
+session events after reconnect. A client deadline does not delete useful background work.
+The ASCII arrows describe logical movement, not atomic transactions or a promise
+that every arrow is synchronous; explain persist/ack and outbox boundaries explicitly.
+
 ## Deep dives to volunteer
 
 1. Naive 200-way fan-out and how planner/cache/coalescing reduce it.
@@ -164,25 +245,49 @@ supplier responses -> normalize -> result log -> aggregator -> session/event log
 
 Server-to-client updates fit one-way HTTP streaming, reconnect semantics, and browser/proxy support. WebSocket is unnecessary unless bidirectional low-latency interaction is needed.
 
+**Concept/example:** SSE pushes offer updates while booking commands use ordinary HTTP.
+It carries sequenced event IDs, but does not itself durably store them. Test reconnect
+and proxy buffering; WebSocket may be justified for actual bidirectional interaction.
+
 ### What if an SSE pod dies?
 
 It owns only the connection. The client reconnects with `Last-Event-ID`; another pod reads sequenced events or sends a fresh snapshot.
+
+**Concept/example:** separate connection lifetime from session lifetime. The pod can die
+after event 42 without erasing search state. Snapshot and replay need a consistent
+high watermark to avoid a gap; expired retention requires a documented resnapshot path.
 
 ### What if the aggregator dies after updating state but before acknowledging?
 
 The input redelivers. Event ID/version makes state application idempotent. State plus output event must be atomic locally or use an outbox.
 
+**Concept/example:** acknowledging before durable commit can lose results; acknowledging
+after commit can redeliver. Choose persist-before-ack and tolerate duplicates.
+Test crashes on both sides of commit, including state updated but output not yet published.
+
 ### What if Redis loses every active search?
 
 Rehydrate hot sessions from the durable event/result store and throttle new work while hit rate recovers. If Redis was the only state, the requirement is not met; redesign rather than hand-wave “warm cache.”
+
+**Concept/example:** recovery load is itself a workload. Rebuilding every search at once
+can overwhelm the durable store and suppliers. Prioritize active sessions, limit
+rebuild concurrency, and measure warm-up time rather than repeating all supplier calls blindly.
 
 ### How do you deduplicate code shares?
 
 Separate physical itinerary identity from marketed product. Comparable offers require itinerary, cabin/fare terms, baggage/refund/change, passenger mix, taxes, and currency—not flight number alone.
 
+**Concept/example:** two marketing flight numbers can refer to one aircraft journey,
+while refundable and nonrefundable fares are different products. Group itinerary
+identity separately from fare equivalence; test that cheaper but unlike terms are not discarded.
+
 ### Do you call all 200 suppliers?
 
 Only if the requirement insists. Otherwise a planner selects by coverage, latency, quality, quota, cost, and cache age, possibly in waves. If all must run, return partial by the user deadline and continue valuable work in the background.
+
+**Concept/example:** fan-out multiplies downstream load and exposes slow-tail latency.
+200 × 580 incoming QPS can mean 116,000 downstream calls/s before caching.
+Selecting fewer suppliers reduces cost but may lose coverage; measure useful results and disclose completeness.
 
 ---
 
@@ -213,17 +318,33 @@ Only if the requirement insists. Otherwise a planner selects by coverage, latenc
 
 Lease expiry/network pauses can create competing owners. Redis can optimize contention, but authoritative conditional inventory transition must enforce correctness.
 
+**Concept/example:** a lock lease may expire while its first owner is paused.
+Both owners can then act; a database conditional transition or fencing at the actual
+write boundary must reject stale ownership. Test two competing claimants, not just lock acquisition.
+
 ### How do two users see the same seat available?
 
 That is acceptable because read availability is advisory. Their hold transactions race; one commits, the other gets conflict.
+
+**Concept/example:** viewing is not reserving. Two users can see seat A1 green, but only
+one `AVAILABLE → HELD` conditional write succeeds. The losing user gets a clear conflict;
+slightly stale reads improve scale without weakening authoritative ownership.
 
 ### How do you scale one general-admission counter?
 
 First meter demand so the counter sees bounded attempts. If still hot, allocate non-overlapping hard-cap buckets to partition owners; the allocator never issues more total capacity.
 
+**Concept/example:** buckets distribute exclusive inventory rights, not approximate
+analytics counters. For 100 tickets, allocate 40 + 60, never 100 to each owner.
+Reassigning unused capacity requires fencing; more throughput costs allocation/recovery complexity.
+
 ### What if payment succeeds after hold expiry?
 
 Use a `PAYMENT_PENDING` transition before the call, with a `payment_deadline_at` and a scanner. If still ambiguous, reconcile: confirm if inventory remains owned, otherwise void/refund and surface processing status.
+
+**Concept/example:** payment and hold expiry race across different systems. Protect
+ownership while payment is unresolved; do not sell the seat twice or silently lose
+money. Test late success after timeout and verify confirmation or tracked compensation.
 
 ---
 
@@ -254,17 +375,33 @@ Use a `PAYMENT_PENDING` transition before the call, with a `payment_deadline_at`
 
 No. Transport may redeliver. Exactly-one business effect comes from stable operation identity, unique constraints/inbox, and conditional state/ledger posting.
 
+**Concept/example:** Kafka's transaction scope does not include an external card charge.
+A duplicated `CAPTURE` message must reuse the same unresolved attempt identity and
+avoid duplicate ledger posting. Test message replay and provider-response loss separately.
+
 ### PSP times out. Do you route to another?
 
 Not if the first authorization may have succeeded. Mark unknown, query/status/reconcile using the same reference. Routing to another can double charge.
+
+**Concept/example:** timeout describes what the caller observed, not what the PSP did.
+PSP A may have authorized before its response was lost. Failover is safe only after
+definite rejection or an established safe protocol; delayed resolution trades speed for money safety.
 
 ### How do you make splits atomic?
 
 Post all internal split ledger entries in one local transaction after the customer charge. External payouts are idempotent, asynchronous, and reconciled. There is no global rollback across banks/vendors.
 
+**Concept/example:** a 100-unit charge can allocate 80 to a seller and 20 to fees in
+one balanced local posting. A bank payout can still fail later; retry/compensate its
+own operation and track settlement. Local accounting atomicity is not simultaneous external settlement.
+
 ### Payment succeeds but order confirmation fails?
 
 Workflow remains durable. Retry confirmation if idempotent; otherwise determine authoritative outcome. Void/refund through a compensation and track it to terminal state.
+
+**Concept/example:** a saga records completed steps so a crash does not erase recovery
+intent. A refund is a new money movement, not deleting the original charge.
+Test failed compensation and escalation; “send refund request” is not proof the refund settled.
 
 ---
 

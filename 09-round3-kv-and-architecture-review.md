@@ -1,8 +1,58 @@
 # Round 3 — Distributed Key-Value Store and Architecture Comparison
 
+Two different questions live here. Part A builds a storage contract; Part B
+evaluates whatever designs the interviewer supplies. More boxes or an AP store
+are not automatically better for a booking/payment invariant.
+
+| Respective source | What was asked and source boundary | Further worked answer |
+| --- | --- | --- |
+| [2021 KV report](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer) | Software Engineer Round 3: distributed KV, CAP/eventual consistency and key-range routing; no PB/QPS figures or original topology, not current Staff-specific evidence | [KV solution](individual-solutions/round3/09-distributed-key-value-store.md) |
+| [Architecture comparison report](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) | Round 3: compare supplied designs, pros/cons/use cases, bottlenecks/fixes and another HLD; actual diagrams and new product undisclosed | [Comparison solution](individual-solutions/round3/07-compare-architectures.md) |
+
+See [KV audit](14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow),
+[comparison audit](14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison)
+and [source index](sources.md#round-3). Dynamo-style/CP alternatives, capacity
+numbers, storage engine and all teaching sketches are synthesis, not reconstructed
+Agoda designs. Sources were not externally re-audited for this change.
+
 ---
 
 # Part A — Distributed key-value store
+
+## Beginner story: two devices can write before copies agree
+
+Mina stores `traveler:mina:preferences` on A, B and C. During a partition, one
+device changes language and another changes seat preference. An available store
+may accept both versions. It must say who merges them and what “write succeeded”
+guarantees; counting replicas alone cannot decide the business meaning.
+
+**Actors:** application clients, coordinator/smart client, metadata control plane,
+replica storage nodes and repair operators. **Scope:** single-key read/write/delete,
+routing, replication, repair and membership. **Excluded:** automatic SQL/range
+transactions, inventory correctness and strict CAS in AP mode.
+
+| Small glossary | Meaning for Mina's key |
+| --- | --- |
+| Shard / replica | Portion of keyspace / copy of that portion |
+| Hash token / virtual node | Computed key position / smaller placement range assigned to a node |
+| N / R / W | Replica count / required read replies / required write acknowledgments |
+| Causal context / sibling | Versions the caller has seen / concurrent version not superseded |
+| WAL / fsync / memtable | Durable pending-write log / flush to stable storage / recent in-memory writes |
+| SSTable / compaction | Immutable sorted on-disk data / background merge and cleanup |
+| Tombstone / anti-entropy | Versioned delete marker / comparing and repairing replica divergence |
+| AP / CP / linearizable | Prefer availability during partitions / preserve one consistent order / operations behave as one real-time history |
+
+### Key issues: meaning, example, impact and remedy
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Assume `R+W>N` makes all operations linearizable | Concurrent/partial/sloppy writes violate promised ordering | Declare causal conflict semantics or use consensus/appropriate register protocol; stronger ordering reduces partition availability |
+| Wall-clock “latest wins” silently discards a device's write | Valid preference lost | Return siblings/context or declared merge policy; conflict metadata/client complexity |
+| ACK before durable WAL flush | Correlated crash loses “successful” writes | fsync before ACK, possibly group commit; durability costs latency |
+| Delete by removing only one row | Offline replica restores deleted value | Replicated tombstone retained through repair window; storage/compaction cost |
+| Hashing assumed to cure one extremely hot key | One replica group still saturates | Cache/coalesce reads or type-safe sharded updates; cannot salt arbitrary point writes transparently |
+| New owners serve before safe transfer/fencing | Two ownership views or missing data | Versioned routing epoch, checked transfer and fenced cutover; more control-plane work |
+| Repair runs at full speed during overload | Foreground latency and recovery both collapse | Reserve headroom and bound background bandwidth; repair takes longer |
 
 ## 1. Clarify the contract
 
@@ -195,6 +245,40 @@ sequenceDiagram
     K-->>C: Success after W acknowledgments
     D-->>K: Late ack or repair later
 ```
+
+### HLD walkthrough around this sequence
+
+This sequence is the write-path diagram, not the entire deployment. Its components
+connect to routing, read and repair sections as follows:
+
+| Component / arrow | Responsibility and authority |
+| --- | --- |
+| Client → coordinator | Authenticate, validate size/deadline and supply causal context/request identity; smart clients may route directly |
+| Coordinator → ring/range metadata | Hash key, locate topology-aware N owners and routing epoch; metadata authority decides placement, not value conflict resolution |
+| Coordinator → replica A/B/C | Send the same identified version to owners; each replica validates and logs it, not just A despite the abbreviated arrow labels |
+| Replica WAL → memtable → SSTables | WAL protects committed writes, memory serves recent data, flush/compaction materializes sorted tables asynchronously |
+| Replicas → coordinator → client | Reply after each required WAL durability boundary; coordinator returns after W ACKs, not necessarily all N |
+| Coordinator → R replicas on read | Compare returned versions and assemble siblings/context; AP value authority is the versioned replica set, not whichever node replies first |
+| Repair/hints → replica owners | Replay missing versions and compare cold ranges asynchronously under bandwidth limits |
+| Control plane → routing/owners | Publish fenced epochs during reconfiguration; gossip is suspicion/liveness dissemination, not proof of safe ownership transfer |
+
+**Happy path:** locate A/B/C, derive a causal version, fsync on enough owners and
+acknowledge W. A subsequent read compares R replies, returning one dominating
+version or all concurrent siblings. Client merge with context supersedes exactly
+the versions it saw. Background repair/compaction makes physical copies converge.
+
+**Failure/recovery:** coordinator death after partial writes leaves an unknown
+client outcome; retry the same request identity/context rather than fabricate a
+new concurrent edit. The implementation must preserve request-to-version
+deduplication across coordinator failover for this promise. A temporarily missing
+owner catches up through hints/anti-entropy. A node beyond tombstone safety is
+fenced and rebuilt, not trusted to resurrect old data.
+
+For the **CP variant**, authority is instead the shard's quorum-committed leader
+log: writes/CAS serialize through consensus; ReadIndex/valid lease reads prove
+leadership. Minority partitions reject operations rather than create siblings.
+This is a distinct contract, not a faster AP “QUORUM” setting. Section 18 details
+its read and membership rules.
 
 1. Client/coordinator hashes key and locates replicas.
 2. Validate size/auth/quota.
@@ -396,6 +480,69 @@ This resembles systems such as etcd/Spanner-like shard groups conceptually, depe
 
 Interviewers may provide two imperfect designs and ask which is better. Do not choose based on box count or favorite technology.
 
+## Beginner story, actors and exclusions
+
+Priya is shown two designs. She first traces one real request and asks what must
+never go wrong. A faster response is not an improvement if it loses a booking or
+duplicates a charge.
+
+**What was asked:** the respective
+[Reddit report](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda)
+mentions comparison, bottlenecks, trade-offs/use cases and a new undisclosed HLD.
+**Actors:** actual user, service owners, dependencies and operators supplied by
+the interviewer. **Scope:** evaluate contracts, flows, correctness, capacity and
+migration. **Excluded:** inventing the source's product or diagrams.
+
+| Review term | Practical question |
+| --- | --- |
+| Invariant / SLO | What must never fail / what measured target must the design meet? |
+| Critical path / fan-out | What must the user wait for / how many downstream operations follow? |
+| Failure coupling / bulkhead | Which outage spreads / where is dependency resource use isolated? |
+| Source of truth / derived view | Which committed record decides reality / which copy can be rebuilt? |
+| Dual write / outbox | Two independent saves can disagree / locally commit state and publishable work together |
+| Migration gate / rollback | What evidence allows cutover / how do we stop safely? |
+
+### A self-contained teaching comparison, not the undisclosed artifacts
+
+```text
+Sketch A: Client -> API -> Primary DB
+Sketch B: Client -> API -> Derived Read Store
+          Writer -> Primary DB + Outbox (one local transaction)
+          Outbox -> committed log -> projector -> Derived Read Store
+```
+
+Suppose, **only for practice**, external clients retrieve records while an
+internal writer changes them. In A, API synchronously validates/authenticates and
+reads the primary, which is authoritative. The fewer-hop design is simple and
+fresh, but arbitrary expensive reads compete with writes and primary outages
+block both.
+
+In B, writer owns authoritative state and saves pending events atomically.
+Committed log transports retained changes; projector builds a tenant-safe view
+and checkpoints progress with applied data. Client API reads that copy
+synchronously; propagation is asynchronous. The log/projector/read store do not
+become independent business writers.
+
+**Happy path:** A returns current authorized records; B returns the same
+contract with its disclosed freshness delay. **Failure/recovery:** an A query
+spike needs range/query/concurrency bounds. B projector failure leaves reads
+available but delayed; replay and reconciliation catch up. Crash after source
+commit cannot lose an event if the outbox boundary is correct. B read-store loss
+needs snapshot+replay, not promotion of the copy to authoritative ownership.
+If immediate freshness is mandatory, B may be the wrong choice.
+
+| Issue / example | Impact | Fix and trade-off |
+| --- | --- | --- |
+| Independent DB and queue writes in a proposed B | Committed change never reaches copy | Outbox/CDC and replay; extra pipeline complexity |
+| Cache/projection treated as authoritative scarce stock | Stale read permits conflicting sales | Atomic owned-inventory transaction; stronger write boundary adds latency |
+| One retry policy for searches and charges | Extra downstream spend or duplicate effect | Classify safe reads versus unknown mutations; status/idempotency work |
+| Global lock/counter or unbounded fan-out | Hot bottleneck survives more API pods | Partition by access/ownership, bound admission/deadlines; added routing or partial-result UX |
+| Failover enables old and new write homes | Split-brain conflicting writes | Consensus/fenced ownership; selling may pause during failover |
+
+Apply the framework below to the **actual** supplied flows; label every missing
+control as “if absent” until verified. Recommendations need a tested workload,
+source of truth, failure/recovery story and safe migration—not a technology vote.
+
 ## 1. Comparison framework
 
 ### Step 1: Restate the invariant and SLO
@@ -500,4 +647,23 @@ A Staff recommendation includes:
 ## 5. Architecture-review closing
 
 > My choice follows the invariant and current scale, not an abstract preference. I would first fix the correctness/failure boundary, then remove the measured bottleneck. The proposed migration keeps one source of truth, makes divergence observable, and gives us rollback. I would revisit partitioning or service separation when the stated saturation, recovery, or organizational thresholds are reached.
+
+# Part C — Learning resources for both families
+
+Original reports above are interview evidence. These recorded sources are
+**implementation learning**, not source designs:
+
+## Distributed KV
+
+- [Dynamo paper](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): causal context/siblings, placement, hinted handoff and anti-entropy for the AP contract.
+- [Ongaro's Raft dissertation](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf): consensus, safe membership and linearizable reads for the CP contract.
+- [Cassandra storage configuration](https://github.com/apache/cassandra/blob/trunk/conf/cassandra.yaml): compare periodic commit-log ACK policy with fsync-before-ACK; quorum count and durability are separate choices.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): stale ownership cannot be made safe by lease timeout alone.
+
+## Architecture comparison
+
+- [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): evaluate the state/publication gap, as recorded in the comparison prior art.
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): distinguish local rollback from external compensation.
+- [SRE overload handling](https://sre.google/sre-book/handling-overload/): compare bounded admission and failure containment rather than pod counts.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): HTTP safe/idempotent semantics; method names alone do not prove duplicate-safe business effects.
 

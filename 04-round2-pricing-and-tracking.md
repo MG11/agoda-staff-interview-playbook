@@ -7,9 +7,60 @@ This file covers four supplied prompts:
 3. Dynamic pricing rules.
 4. Price tracking/comparison with alerts and history.
 
+These are **four separate questions**. A quote produces a governed price, metered
+search controls the cost of discovering offers, rules manage pricing recipes,
+and tracking remembers observations and notifies users. All worked architectures
+are practice synthesis, not published Agoda designs.
+
+## Beginner navigation and evidence
+
+| Family / respective original source | What was asked and reported | Further worked answer |
+| --- | --- | --- |
+| [Flight pricing](https://www.hellointerview.com/community/questions/flight-pricing-system/cmspdh2ze07gq08ad2s41j7q7?company=Agoda) | External APIs, dynamic pricing, fairness/consistency, throughput/availability, quotas and access control; no numeric scale or visible round | [Pricing API](individual-solutions/round2/04-flight-pricing-external-vendors.md) |
+| [Metered search](https://www.hellointerview.com/community/questions/flight-search-system/cmqo58osk0wqc09adkzqvpiwr?company=Agoda) | Aggregate real-time vendor fares when each call costs money; no supplier count or TTL | [Metered vendors](individual-solutions/round2/05-metered-vendor-flight-search.md) |
+| [Pricing rules](https://www.hellointerview.com/community/questions/pricing-system/cmri6hc6y1o9908adc1e8n2n3?company=Agoda) | Define/manage/apply discounts, tiers and real-time rules; no numeric constraints | [Rules system](individual-solutions/round2/06-dynamic-pricing-rules.md) |
+| [Price tracking](https://www.hellointerview.com/community/questions/product-price-tracker/cmpele7t907y00ead5ml3e2qc?company=Agoda) | Retailer price history, drop alerts and trends; no polling frequency or scale | [Tracking](individual-solutions/round2/07-price-tracking-comparison.md) |
+
+The [recorded audit](14-browser-source-audit.md#4-flight-pricing-for-external-vendors)
+and [source index](sources.md#round-2) describe these Agoda-associated community
+prompts; association does not establish an exact round. Quotes, versioning,
+approval process, TTLs, quotas, numerical examples and storage choices below are
+our proposed decisions. External pages have not been re-audited for this edit.
+
+| Small glossary | Everyday meaning |
+| --- | --- |
+| Quote / pinned version | Saved calculated price / exact recipe and input versions used |
+| Minor units / FX | Currency's smallest accounting unit / currency conversion |
+| Control plane / data plane | Manage approved policies / apply them to live requests |
+| Canonical key / coalescing | Complete normalized search identity / share identical work |
+| Daily cap / token bucket | Hard billing-period allowance / short-term rate smoothing |
+| DSL / stacking | Restricted rule language / whether adjustments combine |
+| Observation / projection | Price seen at a time / derived current view |
+| CAS / outbox / reconciliation | Conditional atomic update / durable pending event / check and repair disagreement |
+
 ---
 
 # Part A — Flight pricing API for external vendors
+
+## Beginner story: a cost is not yet a sell price
+
+Orbit Travel requests a price for offer O42. Base amount, mandatory taxes, fees,
+FX and its approved partner terms produce quote Q42. Orbit needs the total,
+explanation, eligible context and expiry—not an unexplained number.
+
+**Actors:** partner Orbit, quote service, offer owner, pricing evaluator, rule
+authors/approvers, tax/FX providers and booking consumer. **Scope:** governed
+external price calculation. **Excluded:** discovering every flight, owning seats,
+and processing payment. “Fairness” needs a reviewed definition; it need not mean
+ignoring legitimate partner contracts.
+
+| Issue: meaning / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Binary floating-point money or USD assumptions for every currency | Rounding errors and inconsistent totals | Minor units/decimal with currency exponent and explicit rounding; requires unit-aware validation |
+| Rules change halfway through a quote | Total cannot be reproduced | Pin one coherent rule/offer/tax/FX snapshot; version retention adds storage |
+| Shared quote cache omits partner eligibility | Unauthorized commercial price reuse | Tenant/context-complete keys and quote ownership; less reuse |
+| Missing mandatory fees or hidden personalization | Misleading display or policy violation | Explained breakdown and market-reviewed guardrails; Legal owns scope, not the engine |
+| Retrying creates another quote with changed inputs | Client cannot tell which price it accepted | Durable request-hash-bound idempotency and immutable quote; persistence adds latency |
 
 ## 1. Clarify semantics before architecture
 
@@ -127,6 +178,31 @@ Separate:
 
 This makes the hot path fast and a policy change auditable/rollbackable.
 
+### Explain every box and arrow
+
+The top path is a **synchronous quote request**; the lower path asynchronously
+distributes approved policy and audit events.
+
+| Diagram path | Responsibility / authority |
+| --- | --- |
+| Partner → gateway/auth/quota → Quote | Establish partner identity, validate request and reserve capacity; Quote coordinates one calculation |
+| Quote → Offer Snapshot Store | Load identified base price and provenance; snapshot is evidence of an offer, not a live stock guarantee |
+| Quote → Eligibility/Partner Context | Load approved facts/contract terms; do not trust client assertions of discount entitlement |
+| Quote → Engine → Compiled Rules / FX-Tax | Apply one deterministic approved recipe to versioned money facts; engine must not call a remote dependency per rule |
+| Quote → Immutable Quote Store / Outbox | Save Q42 and its event in one local transaction with idempotency outcome; logical boxes are not independent atomic writes |
+| Admin → Validate/Simulate/Approve → Registry | Govern edits, check types/conflicts/impact, then store immutable approved artifacts; registry is rule authority |
+| Registry ⇢ Compiled Rules | Evaluators asynchronously load a complete approved version, then atomically swap it |
+| Outbox ⇢ Audit/Analytics | Relay committed quote events after response; analytics does not decide Q42's success |
+
+**Happy path:** authenticate Orbit, bind retry identity, load O42 and eligibility,
+pin approved versions, evaluate and save Q42, then return its total/expiry.
+**Failure/recovery:** a failed rule refresh keeps a valid last-known-good artifact;
+missing required tax/eligibility fails rather than inventing a price. A crash after
+quote commit replays Q42 on retry; an audit outage leaves durable outbox work.
+Store/quote authority is local, supplier bookability remains external, and booking
+must revalidate. In-memory evaluation reduces latency but requires disciplined
+artifact distribution, expiry and rollback.
+
 ## 4. Price calculation pipeline
 
 Use a deterministic order:
@@ -236,9 +312,37 @@ A final personalized quote cache key must include every result-affecting dimensi
 - Load test with realistic rule count and cache miss.
 - Failure injection for offer, tax, FX, and rule refresh.
 
+## 10. Learn external pricing
+
+The respective pricing prompt above is question evidence. These **implementation
+references**, recorded in the source index/prior art, teach:
+
+- [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): currency codes/exponents behind safe money fields.
+- [Idempotency-Key draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header-09): request identity, conflicting reuse and in-progress behavior; a draft, not a standard.
+- [EU air-price Article 23](https://eur-lex.europa.eu/eli/reg/2008/1008/oj): mandatory totals versus optional supplements; this is scoped regulatory learning, not a reported interview constraint.
+
 ---
 
 # Part B — Flight search with metered vendor APIs
+
+## Beginner story: even a search that buys nothing has a cost
+
+Arun searches Bangkok–Seoul. Vendor V9 charges per call even if Arun leaves.
+Another call is useful only if it adds enough coverage or a better comparable
+fare to justify its fee and latency.
+
+**Actors:** customer, Search API, selection planner, budget owner, connector
+workers, metered vendors and Product/Finance/Partner teams. **Scope:** useful
+search under per-call economics. **Excluded:** full booking/payment and a mandated
+one-hour TTL. That TTL is an optional policy here, not imported source evidence.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Call every vendor on each repeated click | Fees multiply without extra value | Canonical cache/coalescing and planned waves; fewer calls may miss a better offer |
+| Every pod owns an independent “daily” counter | Aggregate spend exceeds contract | Shared hard counter and bounded leases; conservative crash accounting can underspend |
+| Retry a timed-out sent call as if free | Provider may bill both calls | Count sent attempts and budget retries/hedges; sometimes stop with partial coverage |
+| Search spends all quota | Actual purchases cannot revalidate | Reserve booking budget; lowers exploratory coverage |
+| Cheapest-looking planner hides its missing vendors | User interprets partial data as global cheapest | Report age/coverage and measure marginal value; metadata/UX complexity |
 
 ## 1. The key insight
 
@@ -271,6 +375,32 @@ flowchart LR
     Normalize --> Cache
     Normalize --> Results[(Durable Result Store)]
 ```
+
+### Read the metered-search diagram
+
+Client → Search is synchronous validation and cache access. Search → cache/index
+reads prepared results; cache is derived, and live vendors remain fare authority.
+Search → planner chooses additional work, not a mandatory all-vendor call.
+Planner → budget obtains permission **before** dispatch; budget service owns
+contractual counters, leases and cost accounting, not offer prices.
+
+Planner → task queue persists supplier/query/deadline identity. Queue → connector
+pools dispatches background work; connectors translate/authenticate calls and
+enforce each vendor's concurrency/timeouts. Connectors → metered APIs spends
+reserved units once sent. Connector → normalize/deduplicate preserves itinerary,
+terms, currency and provenance. Normalizer → durable results and cache saves
+recoverable observations and publishes a version-checked hot view; use a durable
+handoff/repair path if these stores cannot commit together.
+
+**Happy path:** return Arun's fresh cached offers, reserve a small useful wave,
+run it in parallel, and publish better comparable offers as they arrive.
+**Failure/recovery:** a crashed worker redelivers an identified task, but the call
+may already have been billed; retries need a fresh allowance, not reset accounting.
+A budget-service outage must not grant unbounded permission: use only already
+valid leases or stop new paid work. Cache loss reads durable still-fresh results
+under admission control before calling everyone again. A vendor timeout returns
+partial coverage. Fewer synchronous calls improve cost/latency at the price of
+possibly missing offers; evaluate conversion and price lift, not hit rate alone.
 
 ## 3. Supplier selection
 
@@ -347,9 +477,36 @@ Migration: run the counter in shadow mode (count and compare with supplier-repor
 - Search conversion versus number/cost of calls.
 - Percentage served stale/partial.
 
+## 7. Learn metered search
+
+The metered prompt establishes **per-call cost**, not a quota algorithm:
+
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): shared counter transactions and contention before issuing budget leases.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): temporary ownership is not permission to overwrite newer state; budget recovery additionally needs spent-unit accounting.
+- [SRE alerting on SLOs](https://sre.google/workbook/alerting-on-slos/): relate coverage/latency degradation to customer impact.
+
 ---
 
 # Part C — Dynamic pricing rules system
+
+## Beginner story: two discounts need one recipe
+
+Lena authors “10% off weekend stays.” Another author adds a fixed loyalty discount.
+If both apply, order and stacking change the total. A rules platform makes those
+choices explicit, approved and reproducible.
+
+**Actors:** author, independent approver, control-plane operators, quote service,
+live evaluator and policy owners. **Scope:** define/manage/evaluate discounts and
+tiers. **Excluded:** supplier discovery, payment collection and unrestricted code
+execution. No exact scale or original HLD was reported for this prompt.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Overlapping “exclusive” discounts both fire | Unintended margin loss | Stable precedence, groups and overlap checks; conflicts require policy decisions |
+| USD threshold compared to a JPY basket | Incorrect qualification | Typed currency/unit facts and pinned FX; more validation |
+| One worker loads half of a new recipe | Different totals under one apparent version | Immutable artifact plus atomic swap and request pin; regional skew still needs rollout policy |
+| Arbitrary scripts call remote systems per rule | Unbounded latency or unsafe execution | Restricted typed DSL and complexity limits; less author flexibility |
+| Volume and graduated tiers called the same thing | Boundary bills disagree | Encode tier semantics and test edges; author UI must explain both |
 
 ## 1. Functional requirements
 
@@ -449,6 +606,32 @@ Controls:
 
 For thousands of rules, compile indexes by common selective dimensions such as market, channel, product type, and effective interval before evaluating detailed predicates.
 
+### HLD without importing supplier search
+
+```text
+Author -> control plane -> validator/simulator -> approver -> immutable registry
+Registry -> compiled artifact distribution -> evaluator memory
+Quote request -> typed fact snapshot -> evaluator -> price + rule explanation
+```
+
+Control plane owns draft/lifecycle metadata and audit; validator checks types,
+overlap and bounded complexity; simulator estimates policy impact without charging
+customers; approver authorizes activation; registry is the approved recipe source
+of truth. Artifact distribution is **asynchronous** and retryable. Evaluators
+verify/load a whole artifact, atomically swap the active pointer and pin it per
+request. Live evaluation is **synchronous**, using preloaded rules and one set of
+facts, not querying the registry per rule. Quote persistence belongs to Part A
+when the caller needs a durable price resource.
+
+**Happy path:** validate Lena's recipe, simulate, approve, canary, load version V7,
+then evaluate a request entirely under V7 with a rule trace.
+**Failure/recovery:** distribution failure keeps the still-valid approved version;
+no usable ruleset means fail readiness. A bad deployed rule is rolled back by
+selecting a previous approved artifact; historical quotes still identify their
+original version. Control-plane downtime need not stop pricing. This split adds
+artifact/activation coordination but avoids authoring availability becoming a
+dependency of every customer price.
+
 ## 6. Tiered pricing example
 
 Represent tiers explicitly:
@@ -474,9 +657,36 @@ This is a classic source of production bugs; encode semantics in the rule type a
 - Control-plane outage must not stop pricing.
 - Use a kill switch for a bad rule and compensate affected customers through a separate audited process.
 
+## 8. Learn rule management
+
+These are implementation/policy learning, **not extra constraints from the rules prompt**:
+
+- [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): unit-aware amounts and tier rounding.
+- [PostgreSQL transactions](https://www.postgresql.org/docs/current/tutorial-transactions.html): commit lifecycle approval and audit together.
+- [EU Consumer Rights Directive](https://eur-lex.europa.eu/eli/dir/2011/83/2026-09-27/eng): understand personalization disclosure scope/exclusions; not every dynamic price is personalization.
+
 ---
 
 # Part D — Price tracking and comparison
+
+## Beginner story: remember a real drop for the same product
+
+Dev tracks an exact black camera bundle below USD 500 including required fees.
+Shop A's comparable total falls to 480; Shop B's different bundle costs 450.
+Notify Dev for A, not for a falsely matched B, and do not email him on every poll.
+
+**Actors:** Dev, retailer sources, scheduler/connectors, entity resolver, current
+and history stores, alert evaluator, notification provider and operators.
+**Scope:** price observations, comparison/history and requested drop alerts.
+**Excluded:** retailer checkout, guaranteed stock, or a source-mandated hourly poll.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Different variants or shipping terms compared | False bargain/alert | Exact identity and comparable total; unmatched offers reduce coverage |
+| Late 10:00 observation replaces a 10:10 current price | Current view moves backward | Conditional event-time/version update; keep late data in history |
+| Missing retailer reply means “price increased” | False trend and re-arming | Mark missing/stale, not a fabricated price |
+| Two evaluators see “below threshold” and send | Duplicate messages | Atomic ARMED→TRIGGERED plus delivery outbox; provider deduplication still matters |
+| Price oscillates around threshold | Spam | Hysteresis/cooldown with explicit re-arming policy; some repeat drops are intentionally suppressed |
 
 ## 1. Requirements
 
@@ -519,6 +729,32 @@ flowchart LR
     API --> History
     User --> API
 ```
+
+### Explain the tracking diagram as ingestion, reading and delivery
+
+| Path / component | What happens and what is authoritative |
+| --- | --- |
+| Adaptive scheduler → fetch tasks → connectors | Asynchronous due-work dispatch; connectors enforce approved source access and vendor limits |
+| Connectors → raw store → normalizer/entity resolver | Save original evidence, map exact variants/terms and preserve source/version; raw store supports parser repair |
+| Normalizer → observation stream | Durable identified facts about prices seen, not guaranteed purchasable stock; saved raw data needs a recoverable handoff to this stream |
+| Stream → current store / history | Current is a conditional latest view; history retains meaningful dated evidence, including late observations |
+| Stream → alert evaluator → alerts/outbox | Match active comparable alerts, atomically advance trigger state and create one delivery intent |
+| Outbox ⇢ notification queue → email/push | Asynchronous delivery, retry and suppression checks; email success is not the price fact or alert-state authority |
+| User → comparison API → current/history | Synchronous authorized comparison/chart reads; user-created alert/consent records live in the authoritative alert store |
+
+**Happy path:** an observed 480 total updates Dev's current comparable offer and
+history; his armed alert fires once with an outbox record; a worker sends after
+checking consent/suppression. The API serves current values and chart aggregates.
+**Failure/recovery:** parser failure quarantines raw evidence for reprocessing;
+cache/current views rebuild from retained observations. A worker crash replays
+event IDs; it cannot fire the same trigger twice. A mail outage retries delivery,
+not threshold evaluation. Provider idempotency is required for duplicate-safe
+external sending; without it, a lost send acknowledgment can still duplicate an
+email, so do not promise transport exactly-once.
+
+History is collected evidence, not retailer inventory authority. Separate
+background ingestion/delivery from interactive reads; the cost is visible lag,
+retention and repair work in return for fast comparisons and auditable alerts.
 
 ## 4. Data model
 
@@ -643,4 +879,13 @@ Keep raw observations for a shorter repair/audit window and aggregates for long-
 - Current/history divergence.
 - Alert qualification, duplicate suppression, delivery latency/failure.
 - False-price incident rate and correction time.
+
+## 11. Learn tracking
+
+The tracking prompt establishes history/drop alerts, not our state machine:
+
+- [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): atomic alert transition and durable delivery intent, as recorded in the matching individual solution.
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): concurrent trigger/re-arm/cancel coordination.
+- [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309): permitted crawler behavior when official retailer feeds are unavailable.
+- [Kafka consumer isolation](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): committed observation consumption, not exactly-once email.
 

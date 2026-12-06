@@ -2,6 +2,60 @@
 
 Review completed: 2026-11-29; correctness and Staff-depth review: 2026-12-03 (see the final section).
 
+## Beginner entry: use this as a gap checklist, not an evidence certificate
+
+The dated results below record earlier coverage/correctness reviews. “Covered”
+means a practice answer exists with the specified topics; it does not mean the
+prompt is officially confirmed, that a candidate can already explain it, or that
+every production failure has been tested. These explanatory additions do not rerun
+the historical external audit or replace its dates/statuses.
+
+| Term | How to read it here |
+| --- | --- |
+| Coverage | Every supplied question has a mapped answer, including its distinctive constraints |
+| Correctness | Reasoning/code/contracts were checked for identified failure modes |
+| Usability | A learner can navigate, explain, and rehearse the answer within time |
+| Regression | A prior defect that should remain prevented after changes |
+| P0 / P1 / P2 | Priority labels in the dated review, not interview scores |
+| Validation | Specific checks performed in that recorded review, not an unlimited guarantee |
+
+### A practical three-pass exercise
+
+Take “vendor search valid for one hour”:
+
+1. **Coverage pass:** locate its row and open
+   [the individual answer](individual-solutions/round2/03-vendor-search-one-hour-cache.md).
+   Check that expiry, persistent fallback, stampede protection, and connector review
+   are discussed—not just that “Redis” appears.
+2. **Correctness pass:** explain a timeout versus a legitimate empty response.
+   Check exact expiry, bounded calls, tenant-safe keys, and whether incomplete results
+   can enter the complete-result cache. Use [the code-review explanation](05-round2-code-review.md)
+   and [its existing test demonstrations](code-review-example/README.md).
+3. **Usability pass:** give a two-minute story, then answer “What happens when every
+   vendor is down?” without reading. If you cannot explain freshness versus cache
+   retention, revisit the answer; a completed table row does not remove your learning gap.
+
+### What the historical corrections teach
+
+- E1/E4: concurrency and deadlines must cover real blocking work, including the cache.
+  Adding threads or timing out a future does not automatically stop socket work.
+- E3: publication completeness matters more than a monotonically allocated ID.
+  A lower ID may commit late; a client must not checkpoint past invisible committed work.
+- E5: captured money cannot become “never moved.” Refunds are new movements,
+  while uncertain operation attempts need reconciliation.
+- E7: short-term rate smoothing is not a contractual daily hard cap.
+  State the billing-day counter and quota reservation policy separately.
+
+**Mistake:** convert 24/24 coverage into “all 24 are verified Agoda Round 2/3 questions.”
+**Fix:** consult [the research map](01-research-and-question-map.md) and
+[source-by-source audit](14-browser-source-audit.md) for attribution/round caveats.
+Preserving all supplied prompts costs some repeated foundations, but makes variants
+discoverable; grouping them for study avoids memorizing 24 unrelated architectures.
+
+Use [the source index](sources.md) for the references behind historical corrections,
+and [the mock rubric](11-mock-interviews-and-follow-ups.md) to measure your own readiness.
+No architecture diagram belongs in this coverage record; the linked solution owns its HLD.
+
 ## Final coverage result
 
 - **Round 2 supplied prompts:** 14/14 covered.

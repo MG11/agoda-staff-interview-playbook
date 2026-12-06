@@ -12,6 +12,63 @@ Prompt family:
 
 This is the best single prompt for demonstrating Staff-level backend breadth.
 
+## Respective source and beginner story
+
+**What was asked:** design flight search across 20–200 suppliers with different
+protocols/SLAs, duplicate fares, early UI results, minute-long supplier responses,
+one-hour data validity, late-answer retention, reconnect and backend/cache recovery.
+The respective [LeetCode IC5 report](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4)
+distinguishes this Round 3 question from its Round 2 platform review.
+See the [recorded audit](14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture),
+[source index](sources.md#round-3) and [individual solution](individual-solutions/round3/01-flight-search-20-200-suppliers.md).
+
+**Reported:** supplier count/heterogeneity, slow responses, early results,
+deduplication, one-hour validity and recovery follow-ups. **Synthesis:** our
+5M/day traffic, budgets/SLOs, supplier selection, durable sessions/logs, store
+choices and SSE implementation. The candidate proposed gateway/cache/SSE ideas;
+they are not mandatory source technologies or Agoda's internal design.
+The worked one-hour session retention is our chosen lifecycle interpretation:
+preserve the reported one-hour data requirement while clarifying per-offer
+freshness/bookability with the interviewer.
+
+Imagine Maya searches Bangkok–Tokyo. SwiftAir answers quickly, BudgetFlights
+later offers the same comparable fare for less, and RemoteTravel takes three
+minutes. Maya should see choices now, improvements later and the same search
+after reconnecting—not restart all paid calls on every connection.
+
+**Actors:** browser/client, session API, planner, connector workers, independent
+suppliers, normalization/aggregation workers and recovery operators.
+**Scope:** discovery, comparison, incremental delivery and retained search state.
+**Excluded:** seat ownership, ticket issuance and payments; the booking handoff
+revalidates the selected supplier offer.
+
+| Small glossary | Meaning in Maya's search |
+| --- | --- |
+| Session / snapshot | Retained search conversation / result view at one version |
+| Fan-out / wave | Call several suppliers / selected group dispatched together |
+| Deadline / task lifetime | Latest useful interactive reply / how long background work still has value |
+| Bulkhead / circuit breaker | Isolated supplier resource budget / temporary stop on a failing supplier |
+| Canonical itinerary / fare terms | Ordered journey identity / baggage, refund and other purchase conditions |
+| Event sequence / SSE | Per-search update number / HTTP server-to-client event stream |
+| Watermark / checkpoint | Closed published boundary / durable processing progress |
+| Fencing / idempotency | Reject old owners / repeat an identity without another business effect |
+
+Read this story and the issues below, then the diagram walkthrough in section 4.
+Return to capacity and storage after distinguishing the request from its background work.
+
+## Why these are the hard parts
+
+| Issue: meaning and example | Impact | Fix and trade-off |
+| --- | --- | --- |
+| Wait for all suppliers, including the three-minute one | User latency follows the slowest dependency | Deadline plus partial/incremental results; must disclose missing coverage |
+| Session lives only in one API pod's memory | Reconnect or pod failure loses progress | Durable session, identified tasks and events; more state and lifecycle work |
+| Merge “same flight” but different baggage/refund terms | False cheapest fare | Full itinerary plus comparable terms, alternatives/provenance; more groups |
+| Lease expires while old refresher pauses | Old response overwrites a newer shared result | Version/epoch-fenced conditional publication; coordination complexity |
+| Snapshot and stream handoff are unrelated | Update arrives between them and is missed | Atomically read snapshot+watermark, then replay above it; needs retained log |
+| Redis is the only session/result copy | Cache outage forces expensive re-search or data loss | Recover from durable normalized results/events under admission control; added storage |
+| Retry every timeout or hedge every supplier | Quota/cost and overload amplify | Budgeted read retries/hedges within deadlines; some coverage is sacrificed |
+| Session retention called price validity | An old offer is treated as bookable | Per-offer age/expiry plus booking revalidation; price changes require consent |
+
 ---
 
 # 1. Clarify requirements
@@ -229,6 +286,55 @@ flowchart LR
 ```
 
 Keep the first whiteboard diagram simpler by grouping connector pools. Expand only when asked about failure isolation.
+
+## Read every arrow as one of three flows
+
+**1. Synchronous create/read:** Client → edge → Search Session API establishes
+identity, validates the query and returns a retained `search_id` plus available
+results. API → query cache reads a reusable derived answer; API → session store
+creates/reads progress and ownership. Session → API is returned state, not a
+background worker initiating a user request. API → planner arranges durable work;
+publication must survive the API process, through an outbox or repair scanner.
+
+**2. Asynchronous supplier work:** Planner → quota/cost budget reserves permission
+before planner → task log/queue dispatch. Tasks → A/B/N connector pools delivers
+identified work; separate pools contain supplier-specific protocol/auth/timeouts
+and concurrency. Each pool → external suppliers makes the source call.
+Suppliers own live fares/availability, not the platform cache.
+
+Connector pools → raw response store saves secured evidence. Raw → normalizer
+means a durable processing handoff, not a magic atomic write across stores;
+retain a task/raw reference and replay/repair unfinished normalization.
+Normalizer → normalized result events records versioned comparable facts.
+Events → streaming aggregator deduplicates by task/item identity and selects
+comparable alternatives. Aggregator → session saves current state; aggregator →
+per-search event log publishes sequenced changes atomically with that state or
+through an outbox. Aggregator → query cache publishes only newer/fenced reusable
+results. The durable state/events are recovery truth for the search conversation;
+they still do not become authoritative airline inventory.
+
+**3. Asynchronous user delivery:** Event log → SSE gateways → client tails/replays
+published updates. The gateway owns a connection and offset, not supplier work.
+Disconnecting it does not cancel all useful background tasks. Snapshot reads and
+stream replay need the same state version/watermark.
+
+**Happy path:** Maya gets a durable session immediately. SwiftAir's saved result
+becomes an `upsert`; BudgetFlights improves the same comparable group with a newer
+version; RemoteTravel is marked missing at the interactive deadline but may later
+improve the retained session. Maya reads “cheapest found,” not a claim about
+suppliers that never answered.
+
+**Failure/recovery:** a connector acknowledges only after a durable result append.
+A crash redelivers work; result identity suppresses duplicate application, though
+a repeated source call may consume quota. An aggregator crash replays from its
+checkpoint. An SSE failure reconnects elsewhere using retained event sequence.
+Cache recovery reads/replays durable results with bounded load rather than issuing
+200 calls per missing key. Section 10 expands each failure.
+
+The sequence diagram in section 8 compresses raw storage/normalization into the
+“Durable Result Log” participant; it is the same durable-handoff idea, not a
+second required pipeline. One service/database can initially host several logical
+boxes. Splitting them buys isolation/replay at the cost of queues, lag and operators.
 
 ---
 
@@ -791,4 +897,14 @@ Recommendation:
 # 17. Two-minute final summary
 
 > I would model search as a one-hour durable session rather than one synchronous request. The API returns cached results immediately, while a planner selects suppliers under quota, cost, and deadline constraints. Connector pools isolate supplier protocols and failures; responses are durably normalized and applied idempotently to per-search state. Clients receive sequenced SSE upserts and can reconnect with `Last-Event-ID`; late supplier results update the session and shared cache. Deduplication uses the full itinerary plus fare terms, not flight number alone, and booking always revalidates authoritative price and inventory. The key operational controls are request coalescing, per-supplier bulkheads, durable replay, cache recovery, and metrics for time-to-useful-result, completeness, cost, and booking mismatch.
+
+# 18. Learning resources for flight aggregation
+
+The original report above is prompt evidence. The following recorded references
+are **implementation learning**, not an independently verified source design:
+
+- [RFC 9110 partial content](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.7): distinguish range response `206` from a successful search with partial supplier coverage.
+- [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/): why waiting for many dependencies amplifies tail latency, and why hedges need a budget.
+- [Kafka consumer isolation](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): committed consumption and replay boundaries; Kafka does not make downstream state/event writes atomic by itself.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why paused owners need stale-write rejection for coalesced refreshes.
 

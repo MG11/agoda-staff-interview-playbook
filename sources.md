@@ -8,6 +8,58 @@ The user later supplied the export as readable plain text containing its full HT
 
 The December 3, 2026 review added an authenticated Hello Interview catalog audit (dated updates under Round 3 below) and the technical, regulatory, and community references numbered 18–46. Gated content is paraphrased, never copied.
 
+## Beginner entry: select a source for the claim you are making
+
+This is a reference index, not a new audit or a list of technologies you must use.
+The sections below deliberately separate **prompt evidence** (“what was asked?”)
+from **technical references** (“why is this mechanism correct?”).
+An RFC supports HTTP semantics; it cannot prove an Agoda interview asked about GET.
+A candidate report supports a reported topic; it is not authoritative documentation
+for Kafka durability or a legal obligation.
+
+| Your question | Select | Check before using |
+| --- | --- | --- |
+| What broad skills/process should I prepare for? | Official Agoda material | Role/seniority variation; no guarantee of exact questions |
+| Was this prompt or scale reported? | Exact exported original plus [its audit entry](14-browser-source-audit.md) | Visible role/date/round, constraints, attribution caveats |
+| Is this a useful practice variant? | Question map/secondary summary | Label synthesis or weaker evidence; do not upgrade to direct reporting |
+| What does HTTP/idempotency mean? | RFC/provider docs and the dated IETF draft below | Standard versus draft; generic protocol versus provider-specific behavior |
+| How do replay, locking, or payments recover? | Technical references below | Mechanism, boundary of its guarantee, trade-offs |
+| What regulatory rule applies? | Relevant primary regulatory text below | Jurisdiction, scope, date, and Legal/Compliance interpretation |
+
+### Example: cite two different kinds of support
+
+For Palm Hotel's supplier API, use the original LeetCode 8292630 link under
+[Round 2](#round-2) and [audit entry 8](14-browser-source-audit.md#8-supplier-booking-api-and-java-review)
+for the reported 10–20 suppliers and roughly 100 peak requests/minute.
+Use RFC 9110 in the technical section for HTTP semantics, and the outbox/CDC
+references for why commit ordering matters. Your chosen read model, schemas, and
+freshness targets remain practice assumptions unless the prompt states them.
+
+Do not cite a secondary retelling and its original as two independent experiences.
+The numbered public-summary list and the numbered exact Round 2/3 lists use separate
+numbering; qualify references by section or URL. Audit entry numbers are another
+scheme, so “source 8” alone can be ambiguous outside its context.
+
+### Choose a small reading set, not every reference
+
+- **Platform/API review:** exact supplier report, RFC 9110, relevant idempotency contract,
+  then [the explained code-review chapter](05-round2-code-review.md).
+- **Flight aggregation:** exact IC5 report; Kafka consumer semantics and “The Tail at Scale”
+  for replay/tail-latency reasoning. These do not mandate Kafka or hedging.
+- **Booking/payment:** exact concert/gateway report; saga, fencing, and provider
+  idempotency/authorization documentation for uncertain side effects.
+- **Operations:** Google SRE alerting reference with
+  [test layers, SLI/SLO definitions, and recovery examples](10-production-testing-observability.md).
+- **Distributed KV:** Dynamo for causal/conflicting versions and Raft for consensus
+  boundaries; neither proves every quorum configuration is linearizable.
+
+**Mistake → fix:** “This reference mentions a feature, so I must deploy it” →
+state the requirement it satisfies and a simpler alternative.
+“This page is indexed, so its hidden solution was reviewed” →
+preserve the recorded access limit. Consultation dates below are historical;
+no new external reaudit or current availability claim is made here.
+Reuse the existing links below rather than padding the index with duplicate URLs.
+
 ## Official Agoda material
 
 1. [Agoda's Tech Interview Process: How We Hire](https://careersatagoda.com/blog/how-we-hire-agodas-tech-team-interview-process/)  

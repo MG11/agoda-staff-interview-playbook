@@ -1,5 +1,55 @@
 # Research, Reported Format, and Question Map
 
+## Beginner entry: this is a study map, not a prediction engine
+
+Start with one row that matches your prompt, open its primary preparation file,
+then study the **delta**: the detail that makes this variant different.
+For example, a supplier downloads Agoda bookings in one scenario, while Agoda queries
+flight suppliers in another. Both involve partners, but the request direction,
+data owner, freshness rules, and failure risks differ.
+
+| Word in this map | What it means |
+| --- | --- |
+| Prompt | The problem statement supplied or reported, not its solution |
+| Family | A reusable set of concepts shared by related prompts |
+| Delta | Extra constraints to address for this particular prompt |
+| Corroboration | Another source supports a theme; it may not verify every constraint |
+| Deduplication | Grouping overlapping prompts without discarding their distinctive requirements |
+| Confidence | Strength of evidence for a claim, not probability you will be asked it |
+
+### A concrete reading exercise
+
+Choose “Supplier booking API and Java code review.” The audited original report
+states 10–20 suppliers and roughly 100 peak requests/minute. Read
+[that report's audit entry](14-browser-source-audit.md#8-supplier-booking-api-and-java-review),
+then [its individual practice answer](individual-solutions/round2/08-supplier-booking-api-java-review.md).
+Separate your notes into:
+
+- **Reported constraint:** the supplier count and request rate.
+- **Practice assumption:** a freshness target or a particular schema.
+- **Recommendation:** monitored replica first, or a CDC-fed read model when stronger isolation is needed.
+
+Your reasoning might be: “100/minute is about 1.7/second. That rate alone does not
+justify sharding. I will ask about page cost and retained data before adding distribution.”
+Do not borrow the separate flight prompt's 20–200 supplier count or turn a practice SLO
+into something an interviewer reportedly required.
+
+### Avoid two evidence traps
+
+**Counting summaries as independent reports:** a secondary page can paraphrase a
+LeetCode post. Two URLs may describe one experience; use the original audited report
+where available rather than interpreting repetition as independent confirmation.
+
+**Treating catalog membership as exact constraint evidence:** the dated daily-batch
+audit supports an Agoda association, but the associated report describes a 10M-DAU
+gateway, not the generic 10k-TPS batch specification. Practice the batch problem,
+but preserve that distinction when describing what was reported.
+
+Use the [source index](sources.md) to choose evidence and technical references,
+and the [coverage record](13-three-pass-review-and-coverage.md) to find study gaps.
+The research dates and evidence statuses below remain historical observations;
+these reading instructions do not constitute a new external audit.
+
 ## Evidence policy
 
 Use three labels throughout this guide:

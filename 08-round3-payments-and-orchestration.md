@@ -12,9 +12,69 @@ The foundational rule:
 
 > External providers cannot participate in one ACID transaction with our services. We provide an atomic **business outcome** through durable state machines, idempotent commands, holds/reservations, compensations, and reconciliation. Temporary `UNKNOWN` states are real and must be represented.
 
+## First-reading map and respective evidence
+
+These are five separate families, not cumulative requirements for one system.
+
+| Family / original source | What was asked / reported | Further worked answer |
+| --- | --- | --- |
+| [10M-DAU gateway](https://leetcode.com/discuss/post/8487700) | Round 3 payment transactions, external provider such as Stripe, reconciliation and 10M DAU; no exact TPS or payments/user | [Gateway](individual-solutions/round3/05-payment-gateway-10m-dau.md) |
+| [Payment orchestration](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda) | Marketplace splits across services/processors/banks/tax, high throughput, atomic business outcome and partial failure; no numeric throughput or visible round | [Marketplace layer](individual-solutions/round3/04-payment-orchestration-layer.md) |
+| [Order orchestration](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda) | Coordinate payment/inventory/vendor/communication reliably; no volume, SLA or mandated protocol | [Order coordinator](individual-solutions/round3/03-order-orchestration-service.md) |
+| [Daily batches](https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda) | Generic prompt: external approval, hold, daily final processing and 10k TPS; associated Agoda timeline instead describes 10M-DAU gateway | [Batch solution](individual-solutions/round3/06-daily-batch-payment-10k-tps.md) |
+| [Coupon snippet](https://www.glassdoor.ca/Interview/Agoda-Staff-Software-Engineer-Interview-Questions-EI_IE461386.0,5_KO6,29.htm) | Terse “Design — Coupon system”; no visible constraints, low-to-medium confidence | Part E is a supplemental practice design, not a recovered source specification |
+
+The [recorded audit](14-browser-source-audit.md#9-flight-aggregator-and-10m-dau-payment-gateway)
+and [source index](sources.md#round-3) establish source boundaries. The December 3
+batch catalog update gives **medium page-association confidence, limited confidence
+for exact Agoda 10k-TPS constraints**; it is not a confirmed Round 3 assignment.
+Coupon evidence is only the snippet in [secondary/public reports](sources.md#public-candidate-reports-and-indexed-summaries).
+No external sources were re-audited for these edits.
+
+All component choices, state machines, payment ordering, rule/budget policies and
+numeric estimates beyond each source's explicit DAU/TPS are synthesis. Literal
+global rollback is not implied by a prompt asking for an atomic business outcome.
+
+| Small glossary | Everyday meaning |
+| --- | --- |
+| PSP / 3DS | Payment service provider / issuer authentication challenge |
+| Authorization / capture / void / refund | Reserve spending capacity / collect / cancel authorization / return collected funds |
+| Intent / attempt / money state | Intended purchase / one external operation / recognized financial facts |
+| Ledger / settlement | Balanced record of obligations / external completion of money transfer |
+| Idempotency / inbox / outbox | Reuse one operation identity / durable incoming event / pending event saved with state |
+| Saga / pivot / compensation | Durable business steps / first hard-to-reverse step / explicit reversal operation |
+| Unknown / reconciliation | External effect not established / compare trusted records and repair |
+| Watermark / manifest | Closed input boundary / immutable recipe for a batch's contents |
+| Coupon reservation / redemption | Temporary count/money allowance / confirmed consumption of that allowance |
+
+Start with Part A's lost-reply story and diagram walkthrough. Then read the
+specific B–E variant; shared vocabulary does not mean identical authority or timing.
+
 ---
 
 # Part A — Payment gateway for 10M DAU
+
+## Beginner story: the response can fail after the charge succeeds
+
+Tessa pays through LotusShop. Processor A collects the payment but its reply is
+lost. Tessa presses Pay again. The gateway must recover the first attempt, not
+charge via Processor B and hope Finance finds the duplicate tomorrow.
+
+**Actors:** shopper, merchant, payment API, risk/authentication, provider adapters,
+PSPs/banks, webhook workers and reconciliation/Finance. **Scope:** tokenized
+authorization/capture/void/refund, routing and repair.
+**Excluded:** bank network internals, shop inventory, and automatically becoming
+a merchant of record. 10M DAU includes browsing users; one attempt/user/day below
+is an arithmetic assumption, not a source-stated conversion rate.
+
+| Issue: meaning / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Timeout treated as definite failure | Retry/reroute can double charge | Persist UNKNOWN and resolve same attempt/reference; customer may wait |
+| Two refunds each read the same remaining amount | Refund sum exceeds capture | Atomic pending-amount reservation and conditional update; serializes on payment |
+| Duplicate/out-of-order webhook overwrites state | Captured money becomes falsely failed | Inbox identity plus monotonic facts/expected-state transitions; more event logic |
+| Save payment then independently publish event | Crash loses merchant notification | State/recognized ledger/outbox transaction; asynchronous delivery still needs retry |
+| Payment workflow status used as financial accounting | Cannot explain actual liabilities/settlement | Immutable balanced ledger plus reconciliation; accounting ownership and storage cost |
+| Fail over to new PSP after ambiguous authorization | Two providers may authorize/charge | Only reroute after established no-effect; availability cannot override money correctness |
 
 ## 1. Clarify scope
 
@@ -163,6 +223,36 @@ flowchart LR
 ```
 
 The state, ledger, and outbox boxes are logical responsibilities. When one payment transition recognizes a financial effect, its payment state, balanced ledger transaction, and outbox record should share one local transactional database/shard. If the ledger is an independently owned service, represent `LEDGER_PENDING`, send an idempotent ledger command, and reconcile it; do not claim an atomic cross-service write.
+
+### Explain every HLD component and arrow
+
+| Path | Meaning / authority |
+| --- | --- |
+| Merchant → edge → Payment API | Synchronous identity/rate/request checks; API binds idempotency and creates durable payment/attempt before external work |
+| API → Risk/3DS | Approved fraud/authentication decisions; a required challenge may return Action Required and resume later |
+| API → router → PSP A/B adapters → PSPs/banks | Select one eligible provider by versioned policy; adapters translate/authenticate calls and errors; PSP owns its external effect |
+| API → state DB / ledger / outbox | State owns known progress; ledger owns recognized local obligations; outbox owns publishable facts, transactionally aligned as described above |
+| Outbox ⇢ event bus → merchant webhook delivery | Asynchronous signed at-least-once notification with delivery log; merchant deduplicates event IDs |
+| PSPs → provider webhook gateway → inbox → API | Validate signature, persist before acknowledgment, then asynchronously dedupe/resolve the known payment; callbacks are not trusted just because they claim success |
+| Reconciliation → PSPs / state DB / ledger | Compare operational status, transactions and settlements; conditionally repair classified mismatches under audit |
+
+**Happy path:** authenticate merchant, create one payment and durable authorize
+attempt, evaluate risk, choose provider, call with a stable key, apply definite
+success and return. Capture/refund are separate child attempts; capture creates
+recognized balanced money entries. Outbox sends merchant updates later.
+An authorization is not necessarily a final money-state outcome: the sequence
+diagram's “Terminal status” means a definite **authorize-attempt** result.
+
+**Failure/recovery:** after-send timeout becomes AUTH_UNKNOWN; inbox/webhook or
+known-ID lookup/reconciliation resolves it. A crash after local commit replays
+the existing API outcome; after-send-before-commit requires provider resolution,
+not assuming no effect. Failed webhook delivery does not reverse capture.
+One payment write owner and conditional versions serialize local changes; no
+local transaction extends across the PSP call.
+
+Stateless API replicas improve availability, but external unknown states remain.
+The additional inbox/outbox/ledger/repair machinery buys auditable recovery rather
+than magical network exactly-once behavior.
 
 ## 6. Data model
 
@@ -418,6 +508,53 @@ Reconciliation is part of correctness, not a reporting afterthought.
 
 Prompt: coordinate splits among internal services, vendors, banks, processors, and tax services at high throughput; discuss an “atomic” outcome.
 
+## Beginner story and scope
+
+Sara pays USD 100. Under a fictional split, 80 is owed to the seller, 10 to tax
+liabilities and 10 to the platform. Seller payout tomorrow is separate from the
+customer charge today; the split is a teaching example, not a tax rule.
+The [marketplace prompt](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda)
+and [audit](14-browser-source-audit.md#17-payment-orchestration) state multi-party
+coordination, not a mandated transaction protocol.
+
+**Actors:** customer, marketplace, seller/payees, tax service, PSP, banks, risk,
+settlement workers and Finance. **Scope:** pay-in, splits, liability/payout and
+partial-failure repair. **Excluded:** bank internals and unreviewed tax/legal policy.
+Unlike Part C, this family must account for who is owed money, not just which order
+step completed.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Charge each payee separately and demand all-or-none network success | Partial customer charges | Prefer one pay-in and local balanced allocations when legally permitted; platform assumes more accounting responsibility |
+| “Rollback” vendor confirmation after a penalized pivot | Hidden cancellation liability | Forward recovery then explicit audited compensation; requires deadlines/manual review |
+| Retry payout with a new identity after a lost bank ACK | Seller paid twice | Stable payout/batch reference and unknown resolution; settlement may remain pending |
+| Split before required tax is established or mix currencies without balancing | Wrong obligations | Pin tax/FX and balance each currency leg; approved facts can gate charging |
+
+### HLD: local allocation and external execution
+
+```text
+Order/workflow -> inventory/vendor APIs + payment gateway
+Payment result -> local payment state + balanced allocation ledger + outbox
+Outbox -> payout workers -> PSP/bank -> acknowledgment/reconciliation
+Tax service -> pinned order tax facts
+```
+
+Workflow owns sequence/progress, domains own reservations/payment/fulfillment.
+The local financial transaction recognizes one charge and liabilities; it does
+not move every bank balance at once. Outbox dispatches owed payouts asynchronously;
+payout workers enforce payee/currency/period identity and compliance. Tax API
+supplies versioned facts, not a database inside the charge transaction.
+Reconciler matches ledger obligations to external accepted/settled outcomes.
+
+**Happy path:** reserve, authorize, confirm vendor, capture, allocate balanced
+seller/tax/platform liabilities, then execute eligible payouts.
+**Failure/recovery:** before the pivot, release/void; after vendor confirmation,
+resolve unknown capture, retry a permitted definite failure as a new attempt or
+request a new payment method before cancellation. Unknown bank payout remains
+pending by the same reference. One atomic local decision plus eventual external
+convergence is the achievable promise; independent payouts may complete at
+different times.
+
 ## 1. Correct framing
 
 Ask what atomic outcome means:
@@ -566,6 +703,52 @@ Tax quote should be versioned and pinned to the order. If tax calculation is leg
 
 # Part C — Order orchestration service
 
+## Beginner story and source boundary
+
+Niran books RiverView. Inventory holds a room, Payment authorizes, the vendor
+confirms, capture follows, and an email is sent. Each participant can succeed
+while another fails. The respective
+[order prompt](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda)
+and [audit](14-browser-source-audit.md#16-order-orchestration) name those domains;
+our saga order/pivot and budgets are synthesis.
+
+**Actors:** customer, order coordinator, inventory/payment/vendor owners,
+communication workers and repair operators. **Scope:** durable sequence, status,
+timeouts and cancellation/recovery. **Excluded:** owning every domain database,
+reimplementing card processing, or making email a confirmation prerequisite.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Coordinator remembers next step only in memory | Process loss strands a paid order | Durable workflow steps and dispatch outbox; extra state/replay |
+| Orchestrator writes Inventory and Payment tables directly | Cross-domain invariants bypassed | Owned commands/events and local transactions; more explicit contracts |
+| Duplicate completion starts capture twice | Duplicate payment | Event dedupe plus expected-step transition and stable attempt key |
+| Email timeout marks confirmed order failed | False failure triggers retry/cancel | Async notification from confirmed fact; delivery status is separate |
+
+### Every flow in the order HLD
+
+```text
+Customer -> Order API -> workflow store + dispatch outbox
+Dispatch -> domain commands -> Inventory / Payment / Vendor services
+Domain events -> durable inbox -> conditional workflow progress + next outbox
+Confirmed-order outbox -> Communication
+Timer/repair workers -> overdue steps + known domain status -> resume or compensate
+```
+
+Order API synchronously validates and returns resource/status. Workflow store
+owns customer-visible progress, not underlying stock or money. Outbox/inbox
+provide durable asynchronous handoffs; workers may make bounded synchronous
+domain calls but the whole order is resumable. Commands ask an owner to act;
+events report an established fact. Repair workers use domain APIs/references,
+not a new attempt whenever an event is late.
+
+**Happy path:** each domain completion advances the expected durable step and
+records next work atomically. Confirmation emits notification independently.
+**Failure/recovery:** missing acknowledgment reuses the same command identity;
+unknown payment resolves before the next irreversible action. A duplicate event
+cannot advance the workflow twice. Failed compensation remains tracked pending,
+not called a successful rollback. Explicit orchestration adds a coordinator but
+makes business sequence, deadlines and repair visible in one place.
+
 ## 1. Boundaries
 
 The orchestrator coordinates; domain services still own their state:
@@ -644,6 +827,32 @@ Never block order confirmation on email/push. Emit an order event through outbox
 
 # Part D — Daily payment batches at 10,000 TPS
 
+## Beginner story and attribution
+
+Mira's payment P101 is approved and held at lunchtime. Tonight a sealed batch
+sends it for final processing. Approval, batch inclusion, submission acceptance
+and settlement are different facts.
+
+**Respective evidence:** [daily-batch prompt](https://www.hellointerview.com/community/questions/payment-batch-processing/cmavpegdk0067ad08ujhdbrjk?company=Agoda),
+[recorded audit and caveat](14-browser-source-audit.md#18-daily-batch-payment-system).
+The generic page states 10k TPS/daily batches; the associated Agoda report states
+10M DAU gateway instead. Sustaining 10k TPS all day below is capacity synthesis,
+not proof of actual traffic or an all-or-nothing bank-file protocol.
+
+**Actors:** payer/merchant, ingestion/approval adapter, provider, cutoff coordinator,
+builders/senders, final processor/bank and Finance/reconciliation.
+**Scope:** approval, eligible holds, deterministic cutoff/files, submission and
+item-level repair. **Excluded:** bank internals and assuming every approved hold
+survives until tomorrow without checking provider expiry.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Builder reads a moving day while approvals keep arriving | Omitted/duplicated boundary records | Closed per-partition commit-ordered watermarks; late events move to next eligible batch |
+| Hourly authorization expires before daily submission | No held funds when processed | Exclude/renew or shorten cycle with provider support; prompt may be infeasible otherwise |
+| Rebuild changes IDs/content after a crash | Cannot dedupe or audit submission | Immutable versioned manifest/checksums and deterministic chunks; corrections use new adjustment batches |
+| Lost ACK means “send a new batch” | Duplicate final processing | Same batch/chunk reference plus status/reconciliation; unknown remains pending |
+| One huge file/worker for 864M daily inputs | Cutoff cannot finish or recover | Parallel deterministic chunks; more manifests and per-item outcome tracking |
+
 Prompt constraints:
 
 - Ask an external payment service for approval/denial.
@@ -698,6 +907,31 @@ flowchart LR
     Recon --> Txn
     Recon --> Ledger[(Ledger)]
 ```
+
+### Read the batch diagram as two timelines
+
+**Online:** Client → ingestion API creates idempotent intent in the partitioned
+transaction store. Ingestion → approval adapters → external service performs
+bounded approval/denial calls; adapters own protocol/retry identity.
+External provider owns whether its hold exists; local store owns known
+APPROVED_HELD/DECLINED/UNKNOWN state and expiry. A recognized local financial
+effect, if recorded, must use the ledger/outbox transaction boundary from Part A.
+
+**Daily/background:** Store ⇢ outbox/CDC log publishes committed changes.
+Log → manifest builder consumes only closed committed watermarks and eligible
+holds. Builder → immutable batch store seals identity/count/totals/checksum.
+Batch store → parallel sender dispatches identified chunks to final processor/
+bank. Processor → ACK/settlement files reports accepted/rejected/settled items.
+Files → reconciliation → transaction store/ledger resolves each item and posts
+recognized financial facts; ACK acceptance is not necessarily bank settlement.
+
+**Happy path:** P101 is approved, recorded, included once under a sealed watermark,
+submitted with a stable chunk reference, and matched to provider settlement.
+**Failure/recovery:** unknown approvals wait outside final batches. Builder restart
+uses the same manifest and output identity. Sender death after transfer queries/
+resends only under provider dedupe rules. Partial rejection repairs rejected
+items without resubmitting accepted ones. Log/batch storage supports replay, but
+recovery speed must fit cutoff and authorization-expiry windows.
 
 ## 4. Partitioning
 
@@ -786,6 +1020,56 @@ Generation is restartable:
 # Part E — Coupon system
 
 Evidence for this prompt is a terse public Staff interview snippet with no constraints. This answer assumes a high-scale e-commerce/travel coupon platform.
+
+## Beginner story and explicit source limit
+
+Lena uses SAVE20 while checkout is paying. The last campaign allowance must not
+go to two customers; publishing revised discount rules must not reset its budget.
+The only respective evidence is the
+[Glassdoor snippet](https://www.glassdoor.ca/Interview/Agoda-Staff-Software-Engineer-Interview-Questions-EI_IE461386.0,5_KO6,29.htm)
+recorded in [sources](sources.md#public-candidate-reports-and-indexed-summaries).
+No campaign scale, budget, stacking, hold policy or exact round is disclosed.
+Everything below beyond the coupon-system label is supplemental synthesis.
+
+**Actors:** campaign author/approver, shopper/checkout, eligibility evaluator,
+budget owner, order/payment workflow, expiry workers and Risk/operators.
+**Scope:** governed campaign definitions, validation, reserve/redeem/release and
+abuse control. **Excluded:** a full pricing or payment system.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Two checkouts read “one left,” then both redeem | Count/money overspend | Atomic account-usage and budget reservation in one transaction; hot campaign contention |
+| New rule version has a fresh budget row | Campaign spend resets | Budget/usage keyed by campaign, version selects rules only |
+| Validation cache authorizes final spend | Stale advisory answer overspends | Reservation reaches authoritative store; extra checkout latency |
+| Expiry releases while payment might have succeeded | Discount capacity reused before redemption | Protected payment-pending reservation and reconciliation; allowance remains held longer |
+| Stacked coupons reserve independently | Checkout gets partial discounts or inconsistent budget | All-or-none stacked reservation; colocate budgets or constrain distributed stacking rather than claiming cross-shard atomicity |
+
+### Coupon HLD: definitions are not remaining budget
+
+```text
+Author -> campaign version registry -> cached eligibility/discount definitions
+Checkout -> validation API -> trusted basket + versioned rules
+Checkout -> reservation API -> account usage + campaign budget + reservation/outbox
+Order confirmation -> redemption API -> conditional reservation transition
+Expiry/cancel/repair -> release API -> guarded budget restoration
+Outbox -> analytics / checkout status consumers
+```
+
+Registry owns immutable rule definitions, not spend capacity. Validation reads
+trusted basket facts and computes an advisory discount. Reservation owns the
+atomic count/money/account-limit boundary; its records must be colocated for the
+claimed local transaction, including stacked campaigns. Redemption consumes the
+existing allowance without decrementing campaign budget again. Release restores
+only eligible still-owned reservations under policy. Outbox updates downstream
+views asynchronously; caches/analytics do not own hard remaining capacity.
+
+**Happy path:** validate Lena, reserve one allowance, protect it during payment,
+then redeem once on confirmed order. **Failure/recovery:** replay same checkout
+identity after a crash; unknown payment blocks blind release. Expiry/cancel uses
+conditional state, so duplicate release cannot create budget. Reconciliation
+checks available/reserved/redeemed against explicit adjustments. Sharded
+allocations improve throughput but require bounded allocator/fenced ownership;
+they cannot issue more capacity than the campaign owns.
 
 ## 1. Requirements
 
@@ -1012,4 +1296,18 @@ Do not page solely on normal declines or traffic volume.
 # Part G — Two-minute final summary
 
 > I would model payment as monotonic money facts plus separate operation attempts, each with its own provider idempotency key, backed by idempotency records, a balanced ledger, and an outbox. Provider timeouts create an unknown state that webhooks, status queries, and reconciliation resolve; I would never fail over to a second provider after an ambiguous authorization because that can double charge. Every authorization stores `auth_expires_at`; an expiry scanner captures or reauthorizes in time, and capture failure after the vendor-confirmation pivot has an explicit recovery path. For multi-party payments, I prefer one customer charge and internal ledger splits, then idempotent payouts, rather than pretending external systems share a transaction. Order coordination uses an explicit saga with owned domain services and compensations. At 10,000 TPS daily batching, deterministic manifests, partition high watermarks, immutable chunks, checksums, and provider acknowledgments make generation and replay safe.
+
+# Part H — Learning resources by family
+
+Original sources establish prompts only. These recorded technical references
+teach proposed implementation boundaries; they are **not newly audited evidence
+of Agoda's architecture or exact constraints**.
+
+| Family | Resources and what each teaches |
+| --- | --- |
+| Payment gateway | [Stripe idempotency](https://docs.stripe.com/api/idempotent_requests): replay and attempt identity. [Stripe holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): authorization/capture expiry. [Stripe Search](https://docs.stripe.com/search): why absence in delayed search is not no charge. [PCI DSS](https://www.pcisecuritystandards.org/document_library/): scope/controls; tokenization reduces exposure, not automatically all obligations. |
+| Multi-party payment | [Saga pattern](https://microservices.io/patterns/data/saga.html): external partial failure and pivot recovery. [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): currency exponents for split accounting. [PostgreSQL isolation](https://www.postgresql.org/docs/current/transaction-iso.html): local refund/financial concurrency guards, as recorded in the individual solution. |
+| Order orchestration | [Saga pattern](https://microservices.io/patterns/data/saga.html): compensate versus recover forward. [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): durable next-work publication, recorded in the individual solution. [Stripe holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): payment deadlines that the coordinator must respect. |
+| Daily batches | [Kafka read-committed isolation](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): closed last-stable-offset boundaries. [PostgreSQL transaction information](https://www.postgresql.org/docs/current/functions-info.html): why insert sequence is not commit ordering. [Stripe holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): approval validity can constrain the batch window. |
+| Coupon supplemental design | [PostgreSQL locking](https://www.postgresql.org/docs/current/explicit-locking.html): conditional local hard-budget transactions, already recorded in pricing prior art. [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): avoid mixing currency minor units. [Fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): reject stale allocation/expiry owners. These teach a practice solution, not missing snippet constraints. |
 

@@ -920,6 +920,39 @@ Metrics:
 
 A service calls several vendors, normalizes and aggregates results, stores them, and returns them. Results remain valid for one hour.
 
+### Beginner story: reuse an answer, not its age
+
+Nila searches Bangkok–Singapore. V1 answered at 10:00 and V2 at 10:10. At 10:55,
+the API combines both answers. V1 still expires at 11:00: combining or copying it
+does not restart its one-hour clock.
+
+**Actors:** Nila, Search API/orchestrator, refresh workers, vendor connectors,
+independent vendors, and operators. **Scope:** collection, caching, fallback,
+refresh, and supplier-specific code. **Excluded:** owning airline seats and
+implementing all of checkout. Revalidation is the handoff to that separate system.
+The source describes review topics, not the complete original code/diagram; ask
+whether each suspected flaw is actually present.
+
+| Term | Meaning here |
+| --- | --- |
+| Canonical key | Normalized identity of every input that changes the search answer |
+| Snapshot / provenance | Saved answers / the vendor and observation that produced each answer |
+| TTL / freshness | Cache retention setting / whether the business still permits reuse |
+| Single-flight / lease | Share one refresh / temporary permission to perform that work |
+| Fencing | Reject writes from an old refresher after its ownership expires |
+| Bulkhead / circuit breaker | Bound one vendor's resource use / temporarily stop calls to a failing vendor |
+
+### Understand the risks before choosing Redis
+
+| Issue: meaning and example | Impact | Fix and trade-off |
+| --- | --- | --- |
+| Incomplete key: omit passenger ages, then reuse an adult fare for a child | Wrong price or private-fare disclosure | Include all answer/visibility dimensions; larger keys reduce reuse but preserve correctness |
+| Stampede: many requests see the same expiry and all refresh | Vendor overload and quota waste | One leased refresher per key, bounded waiters, refresh-ahead; requires coordination |
+| Stale owner: worker A pauses, B refreshes, then A overwrites B | Apparently fresh cache contains older answers | Conditional write by observation/version and ownership epoch; a lease alone is insufficient |
+| Fallback hides age: an old DB row is presented as live availability | Misleading choices and failed bookings | Read freshness metadata on both cache and DB paths; stale fallback needs explicit product permission |
+| Vendor-specific branches and one shared connection pool | A new vendor breaks unrelated logic; one hung vendor blocks all | Inject connectors with separate budgets/pools; more adapters and tests to maintain |
+| Timeout treated as “no results” | Outage becomes a cached empty answer | Classify valid empty responses separately from errors; negative cache only the former |
+
 Clarify:
 
 - Does “valid for one hour” mean a hard business guarantee or maximum cache age?
@@ -968,6 +1001,12 @@ Policy example:
 
 Keep the logical freshness boundary fixed: for a hard one-hour contract, `fresh_until = fetched_at + 60 minutes`. Spread refresh work with jittered **refresh-ahead scheduling**, and keep physical cache retention separately through `stale_until`; never extend “fresh” validity to 65 minutes by randomizing the business TTL.
 
+For a merged answer, preserve per-vendor observation times. Its whole-snapshot
+fresh boundary cannot exceed the earliest included offer/vendor boundary unless
+the API explicitly filters or marks expired constituents. A database read at
+11:05 does not make V1's 10:00 answer fresh. Below, “TTL jitter” means refresh
+scheduling or physical retention jitter, not extending the hard validity limit.
+
 Persistent fallback is not automatically safe. Return stale data only with:
 
 - Data age in the response.
@@ -1014,6 +1053,39 @@ The orchestrator owns:
 Do not let connectors write directly to the shared cache or booking database.
 
 Each connector also publishes a versioned **capability manifest** — holds, cancellation, revalidation, push/webhooks, rate and daily caps, timeouts, currencies, idempotency support — so the orchestrator and booking flow read capabilities instead of hard-coding supplier branches. A new connector or manifest change passes sandbox certification (contract tests against the supplier sandbox, including error, timeout, and duplicate cases) before a production canary.
+
+### Read this HLD as a request path plus a refresh path
+
+The text tree above describes code responsibilities, not a compulsory separate
+service for every box. The following walkthrough connects it to the stores in
+section 3 and the durable model in section 7:
+
+| Component / arrow | Responsibility and authority |
+| --- | --- |
+| Client → orchestrator | Synchronous authenticated search; validate inputs and form the canonical key |
+| Orchestrator → Redis | Read a hot snapshot and its age/coverage; Redis is a replaceable serving copy |
+| Orchestrator → persistent snapshot store | On cache loss/miss, read saved vendor observations; this is recovery evidence, not authoritative inventory |
+| Orchestrator → registry → connectors | Resolve enabled vendors and call their protocol adapters under deadlines/quotas; the registry describes capabilities, not fares |
+| Connector → vendor → orchestrator | Fetch source offers, translate errors, return normalized answers with source identity/time; vendors own live price/stock |
+| Orchestrator → snapshot store → cache | Persist an identified refresh result, then publish a version-checked cache copy; a failed cache write can be repaired from storage |
+| Refresh owner → background work | Refresh ahead or continue useful late tasks; client response need not wait for every vendor |
+
+**Happy path:** authenticate Nila, find a fresh snapshot, and return it
+synchronously. Near expiry, one worker refreshes it in the background. On a cold
+miss, admitted parallel connector calls build a snapshot; section 6's asynchronous
+contract lets Nila poll partial results rather than wait indefinitely.
+
+**Failure/recovery:** if Redis disappears, load a still-valid durable snapshot
+under admission limits. If none qualifies, run one bounded refresh or return
+unavailable/partial according to policy. If a refresher dies, its lease expires;
+another resumes, while fencing rejects the old worker's later write. If one vendor
+times out, preserve missing-vendor metadata and allow healthy vendors to finish.
+Do not blindly reissue every vendor call for every cache miss during recovery.
+
+**Consistency trade-off:** search copies may lag and coverage may be partial;
+only the vendor can establish bookability at checkout. Durable snapshots improve
+recovery but require a retention/repair policy; Redis alone is simpler but loses
+recoverable state when it is the only copy.
 
 ## 6. Call pattern
 
@@ -1076,6 +1148,16 @@ For high-volume search, object storage or a document/wide-column store may hold 
 - Continue probing with limited half-open requests.
 - Alert on business coverage, not only HTTP errors.
 
+## 9. Learn this family
+
+The [original vendor-search report](https://leetcode.com/discuss/post/8540150/agoda-staff-backend-interview-experience-g36h)
+is prompt evidence. These recorded implementation references are **learning,
+not proof that the interviewer required these technologies**:
+
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why a paused lease owner must not overwrite a newer refresh.
+- [RFC 9110 §15.3.7](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.7): why partial vendor coverage uses metadata with `200`, not range-response `206`.
+- [SRE alerting on SLOs](https://sre.google/workbook/alerting-on-slos/): how to alert on freshness/coverage impact rather than merely successful HTTP responses.
+
 ---
 
 # Part C — Variant: review a flight search and booking platform
@@ -1090,6 +1172,92 @@ For high-volume search, object storage or a document/wide-column store may hold 
 | [Booking/data-fetching review — LeetCode 7082771](https://leetcode.com/discuss/interview-experience/7082771) | Existing architecture, REST/authentication, code review, and QA | [Booking/data-fetching review](individual-solutions/round2/12-booking-data-fetching-design-code-review.md) |
 
 **Source boundary:** These are related review prompts with different emphasis. The 20–200 suppliers and one-hour validity in LeetCode 8576144 belong to its separate Round 3 question, covered in [the flight aggregation solution](individual-solutions/round3/01-flight-search-20-200-suppliers.md), not mandatory constraints for every review here. See the [source audit](14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture).
+
+## Beginner story and review boundaries
+
+Maya sees two Bangkok–Tokyo offers for the same itinerary. One includes baggage;
+the other does not. A clean-looking search list is not yet a safe purchase:
+after selection, the supplier may change the fare, or ticketing may succeed while
+its response disappears.
+
+**Actors:** customer, Search API/planner, supplier adapters, airlines/aggregators,
+booking workflow, payment provider, and QA/recovery operators. **Scope:** review
+contracts, search correctness, booking contention, failures, and supplied code.
+**Excluded:** building airline inventory or assuming a complete original artifact
+is available. For the booking/data-fetching report, first ask who retrieves the
+data and whether they browse or synchronize; do not assume it is flight discovery.
+
+| Term | Translation |
+| --- | --- |
+| Itinerary / fare terms | Journey segments / baggage, refund, change and other purchase conditions |
+| Offer token / PNR | Supplier reference to an offer / supplier reservation locator |
+| Revalidation | Ask the selected supplier whether price and stock still hold |
+| Idempotency / request hash | One operation identity across retries / proof it is the same request |
+| Authorization / capture | Reserve spending capacity / collect the money |
+| Saga / unknown / reconciliation | Durable cross-service steps / unresolved external result / establish and repair it |
+| DTO / DI / Strategy | Stable response model / supplied dependencies / replaceable vendor behavior |
+
+### Each review variant has a different first question
+
+- **8576144, platform review:** trace existing search and purchase calls, then test
+  dependency failures and contract behavior. The source reports QA and code review,
+  not a prescribed target deployment.
+- **8487700, incomplete aggregator:** inspect stale offers, shifting pages, redundant
+  downstream calls, comparable-fare grouping, and duplicate purchase identities.
+  Its 10M DAU belongs to payment Round 3, not this search.
+- **Reddit flight booking:** trace contention and supplier/payment synchronization.
+  A local lock prevents duplicate local work, not two supplier reservations.
+- **7082771, data-fetching/code review:** trace an authorized bounded read and one
+  dependency failure. A timeout must not become an empty successful page; batch
+  enrichment avoids N+1 calls (one extra call per returned row).
+
+### Key issues: example, consequence, remedy
+
+| Meaning / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Same flight number, different baggage/refund terms merged | Customer sees a false cheapest comparison | Group by itinerary **and** terms; keep provenance, at the cost of more visible groups |
+| Mutable ranked results paged by offsets | A cheaper late arrival shifts records and skips a page entry | Pin a result snapshot/version with a stable tie-breaker; retained versions use storage |
+| Cached offer accepted as inventory | Fare changed or stock sold before purchase | Revalidate and obtain explicit consent for a new price; adds checkout latency |
+| New supplier reference after a confirmation timeout | Two real bookings or charges | Persist one attempt/ref, resolve unknown before a new attempt; user may wait in Processing |
+| Catch-all exception returns `[]` | Supplier outage appears to be no availability/bookings | Typed failures and completeness metadata; caller must handle partial/unavailable outcomes |
+| Repository created in handler and supplier branches mixed with orchestration | Hard to inject faults or safely add a vendor | DI, explicit DTOs, connector Strategy, contract/failure tests; do not invent defects without inspecting code |
+
+## HLD walkthrough: search and purchase are separate flows
+
+Use this **practice sketch**, not a reconstruction of any supplied interview diagram:
+
+```text
+Customer -> Search API -> cache / bounded planner -> connectors -> suppliers
+                            <- comparable normalized offers <-
+Customer -> Booking API -> durable booking steps -> supplier + payment APIs
+                            -> booking state + outbox -> downstream readers
+Recovery workers -> known supplier/payment references -> conditional step updates
+```
+
+Search API owns validation and result/session access; cache stores derived answers.
+The planner chooses useful calls; connectors translate/authenticate each vendor.
+Suppliers own live fares/reservations. Normalization preserves commercial terms
+before deduplication/ranking; it does not manufacture inventory.
+
+Booking API binds retry identity and loads a server-held offer. Its durable store
+owns local progress; supplier confirmation owns the external reservation, and
+the PSP owns its reported payment effect. Outbox is written with local state;
+asynchronous consumers synchronize views or notify users. Recovery workers query
+known references and apply version-checked transitions, rather than starting
+another purchase.
+
+**Happy path:** search returns cached/live comparable offers; Maya selects one;
+booking reprices, holds if supported, authorizes, confirms, and captures according
+to contract. Section “Booking path” details the policy choices. A supplier
+reservation/PNR is not always an issued ticket: track ticketing deadlines/status
+when the supplier distinguishes them.
+
+**Failure/recovery:** a failed search supplier yields explicit partial coverage.
+A booking timeout yields supplier/payment unknown, not a retryable new purchase.
+After local confirmation, event delivery may wait because the outbox survives
+the crash. Reconciliation compares supplier confirmations with local state.
+Search is advisory/eventually consistent; each local booking transition is atomic,
+but supplier, payment, and local state are not one global transaction.
 
 ## Search path
 
@@ -1150,6 +1318,16 @@ POST /v1/bookings/{id}/cancellations
 - Can workflows resume after process loss?
 - Is there reconciliation against supplier confirmations?
 
+## Learn the flight-platform review family
+
+The four original reports above are evidence of their respective review emphases.
+These implementation references are **not source diagrams or required technologies**:
+
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): connect booking/payment partial success to compensation and forward recovery.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): distinguish authorization, capture, and expiry; airline ticket deadlines remain separate.
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): understand retry response replay; supplier retry guarantees must be checked separately.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): reason about reads, mutations, and truthful failure/partial-result contracts.
+
 ---
 
 # Part D — Variant: e-commerce product collector for 100+ vendors
@@ -1160,7 +1338,38 @@ POST /v1/bookings/{id}/cancellations
 
 **Source boundary:** The vendor count and hourly expiry are stated. Scheduled ingestion, entity resolution, crawling policies, and storage choices below are proposed implementation decisions, not additional source requirements.
 
-The architecture is the same supplier platform with a different key and freshness policy.
+The connector, freshness, and isolation ideas carry over from Part B, but this is
+its own product-data collection problem, not Part A's supplier-pull booking API.
+
+## Beginner story and vocabulary
+
+Lin opens headphones P10. Vendors use different listing IDs and may describe
+different colors or bundles. Lin needs one prepared comparison with visible
+coverage/age, not 100+ live connections launched by every page view.
+
+**Actors:** Lin, Product API, scheduler, connector workers, vendors, entity resolver,
+and projection/operations teams. **Scope:** fetch and aggregate details with hourly
+expiry. **Excluded:** checkout/payment and assumed unrestricted scraping.
+
+| Term | Meaning |
+| --- | --- |
+| GTIN / variant | Global item identifier / exact model, color, size or bundle |
+| Entity resolution | Establish which vendor listings represent the same product |
+| Raw payload / projection | Original response / normalized serving copy |
+| Conditional GET / `304` | Check a source validator / source says representation is unchanged |
+| `observed_at` / `last_verified_at` | When content was observed / last successful verification of that content |
+| Provenance / replay | Link back to source evidence / process that evidence again after a parser fix |
+
+### Risks that differ from a flight search
+
+| Meaning / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Match red headphones to black headphones using name alone | False comparison | Use global IDs and exact variants; quarantine uncertain matches, reducing coverage |
+| Refresh 100+ vendors for every read or all keys at the hour | Fan-out and retry burst | Scheduled/bulk/demand-aware collection and per-vendor quotas; prepared data may lag |
+| Overwrite raw response with normalized output | Parser bug cannot be diagnosed/repaired | Retain controlled raw evidence and parser version; storage/privacy cost |
+| Cache hourly expiry is the only age record | Cache reload silently extends validity | Persist verification/freshness metadata and enforce it on every path; more explicit API states |
+| Assume publicly reachable means authorized to crawl | Contract/legal and source-load risk | Prefer official feeds, approved access and polite conditional reads; some sources stay unavailable |
+
 
 ## Key differences
 
@@ -1190,12 +1399,53 @@ Use adaptive refresh:
 - Cold products: near expiry or on demand.
 - Failed vendors: backoff; do not synchronize retry storms at the hourly boundary.
 
+### Every arrow in the collector
+
+1. **Scheduler/demand → queue:** choose products due for refresh; persist identified,
+   deadline-bound tasks. This happens asynchronously, not for every API read.
+2. **Queue → connector workers:** dispatch retryable work under vendor quotas;
+   workers translate protocols, credentials and valid-empty versus failure outcomes.
+3. **Workers → raw store:** save original responses with vendor/listing/time and
+   task identity before acknowledging completion. Saved raw data needs a durable
+   processing handoff (log/outbox or repair scanner), not an unprotected second write.
+4. **Raw → normalization/entity resolution:** map units/attributes and match exact
+   variants, preserving confidence and parser version. A parser outage can replay
+   saved raw evidence without recalling every vendor.
+5. **Normalizer → product/offer projection:** conditionally advance only newer
+   source observations. This is the platform's current collected view; vendors
+   remain authoritative for their own product data and purchasable offers.
+6. **Projection → Redis/search index:** asynchronously publish hot lookups and
+   discovery indexes; these are rebuildable, not the only evidence.
+7. **Index/cache → Product API:** the sketch shows prepared data reaching serving.
+   At request time the API actually reads those stores and returns to Lin
+   synchronously with source freshness and coverage.
+
+**Happy path:** a scheduled fetch verifies P10, normalization matches the exact
+variant, the current view advances, and Lin reads it quickly. A valid conditional
+`304` can advance `last_verified_at` under the source's verification contract
+without inventing a new content change.
+
+**Failure/recovery:** a timeout does not advance verification or mean deletion.
+Mark that vendor stale/missing. A worker crash redelivers an identified task;
+idempotent writes suppress duplication. Cache loss rebuilds from the durable
+projection; parser fixes replay raw payloads. If hourly expiry forbids stale
+serving, omit expired data or return unavailable rather than quietly extending it.
+
 ## Correctness
 
 - Idempotency key: `(vendor_id, product_id, source_version/observed_at)`.
 - Preserve provenance and raw payload for audit/reprocessing.
 - Version normalization logic so historical data can be reprocessed.
 - Report per-vendor freshness and coverage.
+
+## Learn the product-collector family
+
+The [product-collector prompt](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda)
+is evidence of 100+ vendors/hourly expiry. These are implementation learning:
+
+- [RFC 9110 conditional requests](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.3): validators and unchanged-content checks, including ETag precedence.
+- [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309): robots access/caching rules; robots permission alone is not contractual authorization.
+- [Kafka consumer isolation](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): committed observation visibility and replay, not exactly-once collection.
 
 ---
 
@@ -1206,6 +1456,67 @@ Use adaptive refresh:
 **Respective source:** [Hotel inventory aggregation — LeetCode 6859065](https://leetcode.com/discuss/interview-experience/6859065). [Individual solution](individual-solutions/round2/14-hotel-inventory-aggregation.md) · [Source audit](14-browser-source-audit.md#14-hotel-inventory-aggregation).
 
 **Source boundary:** This was a Senior platform-round report; its Round 3 was culture fit. No vendor count or refresh interval was stated. Authoritative owned-inventory reservation below is a clarifying variant, not an explicitly reported requirement.
+
+## Beginner story: three nights, more than one seller
+
+Sofia wants Lotus Hotel from December 10–13: nights 10, 11 and 12.
+Agoda's internal source and two providers may expose the same room pool.
+One rate includes breakfast/free cancellation, another does not. Adding their
+displayed quantities together could invent rooms that do not exist.
+
+**Actors:** Sofia, Hotel Search API, internal inventory owner, external providers,
+hotel/channel-manager systems, normalizer, booking and repair teams.
+**Scope:** scalable, fault-tolerant combined lookup. **Excluded:** assuming platform
+ownership of every pool or making owned-inventory booking a reported requirement.
+
+| Term | Meaning |
+| --- | --- |
+| Property / room type / rate plan | Hotel / room category / price and commercial terms |
+| ARI / channel manager | Availability-rates-inventory updates / hotel distribution intermediary |
+| Allotment / provenance | Contracted capacity / which owner and contract supplied the offer |
+| Stay-date row | Owned capacity for one room type on one night |
+| Hold / fenced release | Temporary claim / release succeeds only for the still-active owning hold |
+
+### Risks and fixes
+
+| Meaning / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Sum quantities from two channels selling the same rooms | False availability/oversell | Preserve pool/contract provenance and aggregate offers, not unproven independent stock |
+| Merge breakfast/refundable with room-only/nonrefundable | Wrong price comparison | Match room/rate/occupancy/tax terms; more groups but truthful choices |
+| Check only arrival-night stock for a three-night stay | One night cannot be fulfilled | Check every occupied night; owned all-night transaction costs more than a single-row check |
+| Lock local provider-copy rows to “reserve” external rooms | Local success without provider reservation | Revalidate/book with owner and stable reference; external uncertainty requires reconciliation |
+| Expiry releases after a late confirmation | Confirmed capacity becomes available again | Conditional hold-state/owner checks and protected payment state; more lifecycle management |
+
+## Practice HLD: two kinds of authority
+
+```text
+Sofia -> Hotel Search API -> internal lookup + provider connectors
+                          -> normalize comparable offers -> cache / search view
+Sofia -> Booking workflow -> selected inventory owner
+                         -> owned all-night transaction OR provider reservation
+Updates / approved ARI feeds -> versioned projection -> search view
+Recovery workers -> owner confirmations + local workflow -> repair
+```
+
+Search API validates stay/occupancy and reads cached data or calls bounded
+connectors. Internal lookup speaks to the internal owner; provider connectors
+translate each external contract. Normalization maps property/room/rate identity,
+retains terms and provenance, and publishes a derived search view. ARI feeds are
+an optional implementation extension, not source-required messages.
+
+The **owned inventory store** is authoritative only for contracted owned capacity;
+its all-night hold transaction must be local. The **provider** remains authoritative
+for its pool. Booking workflow persists progress and calls the selected owner,
+not every seller of a visually similar room. Background projection arrows update
+advisory search state; synchronous booking owner calls establish a reservation.
+
+**Happy path:** Sofia reads comparable offers, selects one, and revalidates its
+room/rate for all three nights. Owned stock is held all-or-none; external stock is
+reserved through its provider. **Failure/recovery:** a provider outage yields
+partial/stale-labeled lookup; unknown booking status stays Processing until a
+known reference is resolved. A local crash retries the same hold/step; expiry
+cannot release confirmed/protected capacity. The extra workflow complexity is the
+cost of coordinating separate owners rather than pretending they share a database.
 
 Clarify whether this is **search availability** or **authoritative inventory management**.
 
@@ -1237,6 +1548,18 @@ For owned inventory:
 - Partition by property or property group; a hot property can receive dedicated placement.
 
 See `07-round3-booking-and-flash-sales.md` for the full availability/booking deep dive.
+Jump to [hotel availability and booking](07-round3-booking-and-flash-sales.md#part-d--hotel-inventory-availability)
+for further depth; the ownership and multi-night guarantees above stand on their own.
+
+## Learn the hotel family
+
+The [hotel lookup report](https://leetcode.com/discuss/interview-experience/6859065)
+is question evidence, not a specification for these booking extensions:
+
+- [OpenTravel specifications](https://opentravel.org/): learn hotel availability/rate message vocabulary and validate each partner's actual capabilities.
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): understand short, ordered all-night transactions.
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): recover provider/payment partial success without claiming global rollback.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why old hold workers must not change newer committed ownership.
 
 ---
 

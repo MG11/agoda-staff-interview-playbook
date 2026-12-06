@@ -8,6 +8,55 @@ The 19 unique URLs from the supplied question bank were opened through the user-
 
 This audit summarizes the rendered pages rather than reproducing copyrighted or gated text. “Full” means the main prompt/post was readable, not that every collapsed comment or worked solution was inspected.
 
+## Beginner entry: read each entry as a bounded observation
+
+This page records what was visible on the stated audit dates. It is not a live
+browser status page, a list of official interview promises, or a system-design answer.
+The explanatory guidance here adds no new external verification; the November 29
+observations and December 3 updates below retain their original dates and limits.
+
+| Field/term | What it establishes | What it does not establish |
+| --- | --- | --- |
+| Access: Full main post/prompt | The main text was readable in the recorded audit | Exhaustive comments, hidden solutions, or current access |
+| Visible metadata | The page's stated role/date/outcome | Independent verification of the interview or candidate |
+| Agoda association | A visible company attribution/catalog/timeline signal | Official company confirmation or exact round/constraints |
+| Reported discussion | What the candidate account says was discussed | Mandatory technologies or Agoda's internal design |
+| Practice synthesis | Our proposed solution to prepare with | Additional facts from the original report |
+| Caveat/update | A limit or later observation that qualifies earlier evidence | Permission to erase the earlier observation |
+
+### Walk through a real entry without adding assumptions
+
+[Entry 8](#8-supplier-booking-api-and-java-review) records 10–20 suppliers and
+roughly 100 peak requests/minute. It also lists CDC, pagination, isolation, and
+Java review discussion. It does not provide every starting component, the full code,
+or a mandatory 30-second freshness SLO.
+
+A careful explanation is: “The report states the scale and review themes. In my
+practice design, I assume bounded freshness and choose a monitored replica or
+CDC projection depending on isolation needs.” An incorrect explanation is:
+“Agoda requires Kafka and a 30-second SLO for this API.”
+The first distinguishes observation from recommendation; the second invents requirements.
+
+### Understand the two dated attribution updates
+
+For [ticket booking](#15-ticket-booking), preserve both statements:
+Agoda was not visible in the November 29 rendered company list; the December 3
+authenticated catalog/timeline showed association and Staff reports, with round unspecified.
+Those observations can coexist because visibility and access context differed.
+
+For [daily-batch payments](#18-daily-batch-payment-system), the later association
+does not prove that the attached Agoda report used the generic 10k-TPS daily-batch
+constraints. It describes a 10M-DAU gateway. A query parameter is merely a filter,
+not independent evidence; catalog membership is stronger attribution evidence but
+still not proof of every specification on the question page.
+
+**Trade-off:** a compact family map is convenient for study, while this entry-level
+audit is needed for precise claims. Use [the research map](01-research-and-question-map.md)
+to navigate, [the source index](sources.md) to locate originals, and the individual
+answer's “Source boundary” for reported versus assumed requirements.
+Summarize only the visible finding; do not reproduce gated source text or infer
+an undisclosed question from an interview-stage label.
+
 ## Important corrections
 
 - The original HTTP form of source 1 failed; its HTTPS version loaded.

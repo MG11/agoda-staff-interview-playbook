@@ -12,9 +12,64 @@ The central design question is not the diagram. It is:
 
 > Where is the authoritative inventory, and what atomic operation prevents two customers from receiving the same unit?
 
+## Sources and first-reading map
+
+These are related **but separate** interview families, not one reported system.
+
+| Variant / respective original source | What was asked; evidence boundary | Further depth |
+| --- | --- | --- |
+| [Ticket booking](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda) | Ticketmaster-like seated/GA inventory, high traffic, flash sales and concurrency; December 3 catalog audit shows Agoda Staff association, exact round unspecified | [Ticket solution](individual-solutions/round3/02-ticket-booking-system.md) |
+| [Concert flash sale](https://leetcode.com/discuss/interview-experience/7082771) | Directly reported architecture round: bottlenecks, scale, trade-offs, metrics/telemetry; no numeric traffic or hold duration | [Concert solution](individual-solutions/round3/08-concert-booking-flash-sale.md) |
+| [Movie seats](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer) | Simultaneous claims, locking, payment-to-confirmation in a **later development-manager round**, not Round 3; 2021 Software Engineer report | [Movie solution](individual-solutions/round3/10-movie-seat-booking.md) |
+| [Flight booking](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) | Platform-round contention, payment/failures and aggregator synchronization; no prescribed scale/protocol | [Flight solution](individual-solutions/round2/11-flight-booking-system.md) |
+| [Hotel lookup](https://leetcode.com/discuss/interview-experience/6859065) | Senior platform-round internal/external inventory lookup, scale/fault tolerance; its Round 3 was culture fit, no count/refresh interval | [Hotel solution](individual-solutions/round2/14-hotel-inventory-aggregation.md) |
+
+See the [recorded ticket audit](14-browser-source-audit.md#15-ticket-booking)
+and [source index](sources.md#round-3). These are community reports, not official
+Agoda designs. Waiting room, transaction boundaries, payment ordering, owned hotel
+booking extension and **all numeric traffic/SLO/hold-policy examples** are practice
+synthesis. The traffic assumptions here differ from the individual concert
+exercise; do not combine them into one reported capacity requirement.
+
+| Small glossary | Meaning |
+| --- | --- |
+| Assigned seat / general admission (GA) | One named unit / a quantity within section capacity |
+| Admission / hold | Permission to attempt purchase / durable temporary inventory ownership |
+| CAS / row lock | Update only if expected state holds / serialize a short database transaction |
+| Authorization / capture / void / refund | Reserve payment capacity / collect / cancel authorization / return collected money |
+| Saga / unknown / reconciliation | Durable cross-service steps / unresolved external effect / establish and repair it |
+| Outbox / projection | Event saved with local state / derived availability copy |
+| Home shard / fencing | One write owner for the inventory group / reject stale owners |
+
+Read Part A's story and HLD walkthrough first. Then choose B, C or D for the
+inventory owner in your question; do not apply local seat locks to external stock.
+
 ---
 
 # Part A — Concert/ticket booking under flash-sale load
+
+## Beginner story: viewing a seat does not reserve it
+
+Lina and Omar both see B12 available. Lina wants B12/B13 together; Omar wants B12.
+Thousands of other fans compete for named seats or standing-section quantities.
+Only the authoritative hold transaction can choose a winner.
+
+**Actors:** fans, organizer/Product, bot-defense team, waiting room, inventory
+owner, order workflow, PSP, ticket/notification workers and sale operators.
+**Scope:** seated/GA tickets, admission, holds, pay/confirm, expiry and delivery.
+**Excluded:** artist scheduling, resale, venue-entry hardware and full PSP internals.
+The generic ticket variant emphasizes the inventory model; the concert report
+also emphasizes operating the burst, bottlenecks, metrics and pause/resume.
+
+| Issue: meaning / example | Impact | Fix and trade-off |
+| --- | --- | --- |
+| Every fan reaches seat rows at sale opening | Losing contenders exhaust locks/connections | Admission before inventory; fair queue policy and waiting UX are additional work |
+| Availability cache says B12 is free | Two clients think they own it | Recheck in atomic hold transaction; occasional conflicts are honest, not oversell |
+| Claim B12 then fail B13 outside one transaction | Partial seat set despite all-or-none promise | Stable-order local multi-seat transaction; more contention for groups |
+| GA counter has no hold-item ownership | Duplicate expiry returns someone else's quantity | Store exact hold quantities and conditional transitions; extra rows/logic |
+| Lock seat while waiting for payment | Slow PSP blocks other buyers/database | Commit durable expiring hold, call PSP outside transaction; expiry/unknown races need policy |
+| Payment reply lost, then release seat immediately | Money collected for a seat sold to someone else | Protected payment-pending state and reconciliation; scarce stock may stay held longer |
+| Queue/email success determines booking truth | Delayed side effect becomes false purchase failure | Durable order/inventory truth and outbox; ticket delivery may lag confirmation |
 
 ## 1. Clarify requirements
 
@@ -142,6 +197,45 @@ flowchart LR
     Expiry[Hold Expiry Workers] --> Inventory
     Reconcile[Payment / Inventory Reconciliation] --> Order
 ```
+
+### Explain every component and connection
+
+| Diagram path | Meaning / source of truth |
+| --- | --- |
+| User → CDN | Static event descriptions/maps; cache does not sell seats |
+| User → edge → waiting room → Booking API | Authenticate/limit abuse, meter signed admission, then validate hold/order requests; admission is not a reservation |
+| API → availability cache | Synchronous advisory reads, possibly behind current inventory |
+| API → Inventory → authoritative DB/outbox | Short local transactions own exact seats/GA capacity and hold identity; state/event commit together |
+| API → Order workflow → Order/Ledger DB | Persist customer-visible workflow and payment-step identity; not a direct write into inventory's DB |
+| Order → payment gateway → external processor | Synchronous bounded calls may authorize/capture; PSP reports external money effects, local attempts track what is known |
+| Inventory DB ⇢ bus → cache projector → cache | Asynchronous outbox publication rebuilds availability; bus/cache are not stock authority |
+| Bus → ticket issuance / notification | Idempotent side effects on committed facts; ticket issuance must require confirmed/paid order, not any hold event |
+| Expiry workers → Inventory | Conditional local release of expired active holds, never a blind cache deletion |
+| Reconciliation → Order | Compare workflow, inventory and provider records through owned APIs; resolve missing/unknown steps rather than start another charge |
+
+The bus needs a confirmed-order fact as well as inventory updates. The sequence
+diagram below supplies the Order→CONFIRMED+outbox step; the HLD compresses that
+order outbox path. Do not issue tickets just because a hold or `SOLD` projection
+event arrived before the customer-order transition.
+
+**Happy path:** Lina receives admission, atomically holds both seats, creates an
+idempotent order, protects the hold as PAYMENT_PENDING, authorizes/captures, then
+confirms only her units. Inventory and order are separate local transactions;
+outbox/workflow recovery closes their handoff. Confirmed-order events issue
+tickets and notify asynchronously.
+
+**Failure/recovery:** Omar's hold conflicts on B12 and offers alternatives. An API
+crash returns Lina's existing hold/order on retry. A lost PSP response leaves
+Payment Unknown and protected stock, resolved by the same reference/key. A bus
+outage delays cache/ticket/email but durable outbox work catches up. Selling pauses
+on an unavailable authoritative shard rather than selling from stale cache.
+
+For the **concert operations variant**, meter admission against measured payment
+latency, lock wait and unknown-state backlog, not only HTTP capacity. If those
+rise, reduce/pause admissions while preserving admitted orders and durable queue
+ranks. Broadcast cached status at controlled intervals rather than every waiting
+fan polling inventory. Resume only after repair/capacity checks. Admission improves
+fairness and survival but cannot create more seats or guarantee every fan success.
 
 ## 6. Admission control and fairness
 
@@ -517,6 +611,29 @@ Decision rights: Payments owns capture policy and retries (with Product; Finance
 
 # Part B — Movie-seat booking concise answer
 
+## Beginner story, source and scope
+
+Eva and Ken choose A1 at the same 19:00 show. The
+[2021 source](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer)
+asks about simultaneous claims, locks and payment-to-confirmation in a later
+development-manager round; [audit correction](14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow).
+**Actors:** moviegoers, booking API, show-seat DB, PSP and expiry/recovery workers.
+**Scope:** one show's claims/payment/confirmation. **Excluded:** movie licensing
+and an assumed concert-size burst. Full holds/scanners/payment policy are synthesis.
+
+The HLD is deliberately smaller: **client → booking API → shared show-seat/booking
+DB**, with **API/workflow → PSP** outside database locks, and **DB outbox →
+ticket/notification workers** asynchronously. The shared DB owns seat and booking
+truth; the PSP owns external money status. A row-lock/CAS claim prevents Eva and
+Ken both winning. Holding the lock throughout payment would instead stall every
+contender, so a durable hold separates those phases.
+
+Happy path is the numbered flow below. On a crash after its final local commit,
+retry finds the confirmed booking/outbox; on a lost payment response, preserve
+the hold and reconcile rather than charge/release blindly. If box-office sales
+are added, they must use the same authority or explicitly disjoint preallocated
+stock; a stale POS cache cannot independently sell A1. That is a practice extension.
+
 Use the same assigned-seat model. Part B assumes seat inventory and bookings share one relational database (one show's seats and bookings on one shard); that is what makes step 5 atomic. Part A's split inventory and order services instead need its outbox/saga.
 
 Flow:
@@ -535,6 +652,50 @@ Question: “What happens if two users book the same seat?”
 ---
 
 # Part C — Flight booking through an external supplier
+
+## Beginner story, source and scope
+
+Emma selects a fare, the airline creates PNR E11, and the ticketing reply vanishes.
+Refreshing must recover E11, not buy another ticket. The respective
+[Reddit platform report](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda)
+reports contention, payments/failures and synchronization; its
+[audit](14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison)
+does not prescribe this protocol.
+
+**Actors:** traveler, Booking API/workflow, supplier connector, airline/aggregator,
+PSP and recovery operators. **Scope:** selected-offer purchase.
+**Excluded:** full flight discovery and assuming locally owned airline seats.
+**PNR** means reservation locator; it may not yet be a ticket. **`ticket_by`**
+is the supplier deadline for issuing one. Hold support and deadlines are contract facts.
+
+### HLD and the issue a local lock cannot fix
+
+```text
+Traveler -> Booking API -> local booking/attempt DB + outbox
+Workflow -> supplier connector -> airline hold/confirmation/ticketing
+Workflow -> Payment API -> PSP
+Outbox -> synchronization / notification consumers
+Recovery workers -> known supplier/PSP references -> local conditional updates
+```
+
+API binds request identity and verifies the server offer; DB owns local progress.
+Connector owns protocol/auth/error mapping, not airline stock. Supplier owns
+reservation/ticket truth. Payment owns financial attempt state; PSP reports the
+external effect. Outbox asynchronously synchronizes aggregate views; recovery
+scanners resume durable steps/deadlines. Supplier/payment calls are bounded
+synchronous operations within an overall resumable asynchronous workflow, never
+inside a database transaction.
+
+**Happy path:** reprice, supplier hold if supported, authorize, confirm/ticket,
+persist and capture per policy. Unlike Part A's immediate ticket-sale policy,
+Part C may confirm supplier fulfillment before capture because supplier contracts
+determine the pivot. Track capture failure forward recovery from
+[payment orchestration](08-round3-payments-and-orchestration.md#part-b--multi-party-payment-orchestration).
+**Failure/recovery:** new price requires consent; sold-out fails before commitment.
+An unknown supplier reply queries E11 and does not mint a new purchase reference.
+If supplier confirmation fails before capture, void authorization; after capture,
+refund when appropriate. Holds buy coordination time but can expire; no-hold
+suppliers force an explicit unpaid-reservation versus void/refund trade-off.
 
 Flight inventory is usually owned by an external supplier, so local row locking cannot guarantee the seat. The supplier's reservation/confirmation is authoritative.
 
@@ -615,6 +776,43 @@ If confirmation times out:
 # Part D — Hotel inventory availability
 
 This is an additional reported variant and overlaps the supplied hotel-inventory aggregation prompt.
+
+## Beginner story, source and scope
+
+Sofia wants December 10–13: three occupied nights, not four. Internal stock and
+external channels may expose the same rooms. The respective
+[hotel report](https://leetcode.com/discuss/interview-experience/6859065)
+asked for scalable/fault-tolerant internal/external lookup in a **Senior platform
+round**, not a Round 3 booking protocol; [audit](14-browser-source-audit.md#14-hotel-inventory-aggregation).
+
+**Actors:** guest, Hotel Search API, internal owner, provider adapters, property/
+channel-manager sources and booking/recovery workflow. **Scope:** comparable
+lookup plus a clearly labeled owned-inventory booking extension.
+**Excluded:** assuming all providers' stock belongs to the platform.
+Room type describes the category; rate plan describes price/meal/cancellation
+terms; allotment is contracted capacity; stay-date row is one night's owned stock.
+
+### HLD and hotel-specific risks
+
+**Guest → search → internal lookup + provider connectors → normalized offer view**
+is the advisory read flow. Normalize property/room/rate/occupancy/fees, preserving
+provenance; cache/index updates may be asynchronous. **Selected booking → owner**
+is the reservation flow: local property-day DB for owned stock, or provider API
+for external stock. **Hold/booking outbox → projections/notifications** and
+**reconciliation → known confirmations** run in the background.
+
+| Issue / example | Impact | Fix / trade-off |
+| --- | --- | --- |
+| Only first-night capacity checked | Guest has no room for another night | Minimum over all nights and all-or-none owned hold; more local rows/locks |
+| Refundable breakfast rate merged with room-only nonrefundable | False comparison | Match commercial terms, at the cost of more offers |
+| Sum quantities from channels sharing one pool | Invented capacity | Keep source/contract provenance; sum only proven independent allocations |
+| Expiry races confirmation | Sold capacity is released | Conditional owning-hold transition with payment protection; explicit scanners/repair |
+
+**Happy path:** compare offers, revalidate exact stay/rate and reserve every night
+with the selected owner. **Failure/recovery:** external timeout stays unknown until
+provider reference resolution; local failure rolls back every night's change.
+Stale search cannot guarantee rooms. Stable property sharding makes all-night
+transactions possible, but a very hot property may need dedicated placement.
 
 ## 1. Model
 
@@ -726,4 +924,18 @@ Protects the system and improves fairness under demand far beyond supply. It doe
 # Part F — Two-minute final summary
 
 > I would put a waiting room in front of a hot sale so the inventory path receives bounded traffic. The source of truth is a partitioned inventory store: assigned seats use a conditional transactional transition from available to an expiring hold; general admission uses an atomic capacity decrement, split into hard-cap allocation buckets only when one counter becomes hot. We never hold a database lock while calling payment. A durable order saga authorizes and captures payment, confirms inventory only after capture, emits through an outbox, and represents unknown provider outcomes for reconciliation. Every mutation is idempotent. Cached seat maps are advisory, event writes have one home region unless we pay for global consensus, and tests prove the capacity invariant under races, retries, expiry, process loss, and failover.
+
+# Part G — Learning resources by booking family
+
+Original sources above establish the respective prompts. These references,
+recorded in the index/matching individual solutions, teach **implementation**, not
+Agoda's design. Repeated resources have different uses in each family:
+
+| Family | Resource and what to learn |
+| --- | --- |
+| Ticket / assigned-seat / GA | [PostgreSQL locking](https://www.postgresql.org/docs/current/explicit-locking.html): short all-or-none claims and stable lock order. [Saga pattern](https://microservices.io/patterns/data/saga.html): inventory/order/payment handoffs. [Stripe holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): capture and authorization expiry are separate from seat-hold expiry. |
+| Concert flash-sale operations | [SRE overload handling](https://sre.google/sre-book/handling-overload/): meter demand before scarce resources. [SRE SLO alerting](https://sre.google/workbook/alerting-on-slos/): sale pause/resume signals tied to customer harm. [PostgreSQL locking](https://www.postgresql.org/docs/current/explicit-locking.html): distinguish admission capacity from lock throughput. |
+| Movie seats | [PostgreSQL locking](https://www.postgresql.org/docs/current/explicit-locking.html): shared show-seat/booking transactions. [Stripe idempotency](https://docs.stripe.com/api/idempotent_requests): recover a lost payment reply without another charge. [Fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): stale expiry/ownership workers cannot reclaim confirmed seats. |
+| External flight booking | [Saga pattern](https://microservices.io/patterns/data/saga.html): supplier ticketing can be a pivot. [Stripe holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): payment deadline differs from PNR/ticket deadline. [Stripe Search](https://docs.stripe.com/search): delayed “not found” does not prove no external effect; supplier guarantees remain contract-specific. |
+| Hotel owned/provider inventory | [OpenTravel](https://opentravel.org/): hotel availability/rate vocabulary, an optional integration extension. [PostgreSQL locking](https://www.postgresql.org/docs/current/explicit-locking.html): all-night local holds. [Saga pattern](https://microservices.io/patterns/data/saga.html): provider/payment partial failure and compensation. |
 

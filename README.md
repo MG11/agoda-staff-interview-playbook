@@ -1,6 +1,6 @@
 # Agoda Staff Backend Interview Playbook
 
-Last updated: 2026-12-03
+Last updated: 2026-12-06
 
 This folder is a single preparation resource for the two design-heavy rounds commonly reported for Agoda Staff/Lead backend roles:
 
@@ -12,6 +12,24 @@ Public candidate reports are anecdotal and the loop can change by team, location
 **Coverage verified:** all **24 supplied Round 2/3 prompts** have a mapped solution and prompt-specific answer. The folder also covers three supplemental findings: coupon system, hotel inventory availability, and a books REST API exercise that appears to be outside the target rounds.
 
 ## How to use this folder
+
+### Start here if the technical language feels unfamiliar
+
+Do not begin by memorizing every finding or diagram. Pick one question and understand its story first: who needs what information, who owns the correct records, and what must never go wrong.
+
+For example, a hotel receives a booking made through Agoda, then needs to receive a later cancellation. That story introduces four problems: only the right hotel may read the record, partner downloads must not slow checkout, changes must not be missed, and failures must be recoverable. Authentication, read models, checkpoints, and reconciliation are names for the solutions to those problems.
+
+All shared chapters and the [24 individual solutions](individual-solutions/README.md) now include beginner-oriented explanations appropriate to their purpose. Design chapters explain actors, terminology, components, request/background flows, failures, and trade-offs. Framework, testing, code-review, source, and audit pages explain how to use their material rather than inventing an HLD where none belongs.
+
+Read in this order:
+
+1. Start with the beginner story and **What was asked**; distinguish reported requirements from practice assumptions.
+2. Read the HLD walkthrough: identify the source of truth and follow one request, update, and failure.
+3. Read issue explanations as **meaning → example → impact → fix → trade-off**.
+4. Use the original detailed answer for calculations, APIs, state machines, and interview practice.
+5. Open the matching learning resources only when a concept needs more depth. Technical references explain design choices; they do not prove that Agoda uses those choices.
+
+For a first question, use [the supplier-platform story](03-round2-supplier-platform.md#start-here-understand-the-story-before-the-terminology). For an unfamiliar abbreviation, first look for the chapter's glossary or plain-language introduction. You do not need to understand every advanced follow-up before explaining the basic business flow.
 
 | File | Purpose |
 | --- | --- |

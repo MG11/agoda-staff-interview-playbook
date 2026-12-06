@@ -6,6 +6,99 @@ This file answers the reported Round 2 follow-up:
 
 A Staff answer goes beyond naming the testing pyramid. Tie each test to a production risk, then explain rollout, monitoring, and recovery.
 
+## Beginner entry: prove Palm Hotel receives a cancellation
+
+Customer checkout cancels booking B88. Palm Hotel downloads booking changes.
+Testing must show that Palm receives the cancellation, another hotel cannot read B88,
+and a worker crash cannot silently lose it. Monitoring must reveal when propagation
+is late; recovery must explain how the system catches up.
+
+Use the [existing supplier HLD walkthrough](03-round2-supplier-platform.md#read-the-hld-as-two-flows-not-one-long-request)
+to locate the boundaries: checkout commits authoritative state/outbox; the background
+pipeline builds a read copy; Palm's authorized API request reads that copy.
+Test each boundary and the whole journey rather than manufacturing a separate testing architecture.
+The [audited supplier API report](14-browser-source-audit.md#1-supplier-bookings-api-review)
+supports the production-testing follow-up; the targets and examples here are practice synthesis.
+
+### Which kind of test answers which question?
+
+| Type | Plain meaning | B88 example | Limitation/trade-off |
+| --- | --- | --- | --- |
+| Unit | One policy with controlled inputs | Advance fake clock to expiry; check cursor tenant binding | Fast, but a mock cannot prove real SQL transactions |
+| Component | One service with its real owned dependency | Verify booking and outbox commit or roll back together in the DB | More setup, but catches database/serialization behavior |
+| Contract | Verify promises at a boundary | Old partner payload still parses; cancellation operation has documented meaning | Schema compatibility alone does not prove end-to-end delivery |
+| Integration | A few real collaborating components | Apply CDC change to the supplier projection and checkpoint | Covers interactions without the whole deployed journey |
+| End-to-end | User/business journey through the stack | Cancel B88, poll as Palm, assert its durable local view is cancelled | Slower and harder to diagnose; keep a few critical journeys |
+| Load/resilience | Behavior under demand or failure | Burst downloads while stopping a projector; measure bounded API work and catch-up | Requires realistic skew, explicit pass criteria, and controlled blast radius |
+
+Team naming varies: a DB-backed component test may be called an integration test.
+State what actually runs and which behavior it proves instead of debating labels.
+A **stub** is a controllable fake endpoint; a **property test** checks an invariant
+across generated cases; **reconciliation** compares records at compatible cutoffs.
+
+### One failure drill, including recovery
+
+1. Commit B88 version 2 and its outbox entry. Stop the projector before its read-store commit.
+2. Confirm the API reports the documented age/lag behavior rather than pretending the copy is current.
+3. Restart from the durable source checkpoint. Redelivery is allowed; applying the same
+   event/version twice must not create extra changes or duplicate business effects.
+4. Compare the authoritative snapshot at a known cutoff with the rebuilt view.
+   Alert and repair mismatches; a DLQ (quarantined bad events) is not successful recovery.
+5. Record backlog drain time and oldest unprocessed change age. If replay rate is
+   500 changes/s and incoming rate is 100/s, a 12,000-change backlog takes roughly
+   `12,000 / (500 − 100) = 30 seconds` to drain under those **illustrative constant-rate assumptions**.
+
+**Mistake:** assert only HTTP 200. **Fix:** assert authorized content, version,
+checkpoint behavior, and eventual repaired state. **Mistake:** auto-retry a timed-out
+payment in a chaos test. **Fix:** model accepted-but-response-lost, keep `UNKNOWN`,
+then resolve by reference/webhook/reconciliation without a second charge.
+
+### SLI, SLO, SLA, and error budget in ordinary language
+
+| Term | Meaning | Illustrative example, not an Agoda commitment |
+| --- | --- | --- |
+| SLI — Service Level Indicator | The measurement and its exact population | Successful valid page requests / all eligible valid page requests |
+| SLO — Service Level Objective | Internal target over a stated window | At least 99.9% successful eligible requests over 30 days |
+| SLA — Service Level Agreement | External agreement, often with remedies | A hypothetical partner contract specifies service credit if its agreed target is missed |
+| Error budget | How much failure the SLO permits | For 1,000,000 eligible requests, 0.1% allows 1,000 failures |
+| Burn rate | How quickly you consume that allowance | A 1% error ratio burns a 99.9% SLO budget at 10× its sustainable rate |
+
+Define exclusions before measuring. A correctly denied unauthorized request is not
+the same as a platform failure; a supplier decline is not automatically a platform
+error. Nevertheless, measure partner/user business success separately so exclusions
+do not hide poor experience. Do not silently drop slow or failed requests from the denominator.
+
+For latency, choose **one unambiguous expression**: “99% of eligible page requests
+finish within 200 ms over 30 days,” or “p95 latency ≤200 ms for each evaluation window.”
+p95 means 95% of measured requests are no slower than that value; it is not an average.
+The later legacy shorthand “99% p95 under 200 ms” should be interpreted only after
+defining the window and population, not as one self-explanatory target.
+Freshness is separate: measure delay from committed booking change to externally
+readable projection, not API duration. Zero cross-tenant access and zero ledger
+imbalance are safety invariants, not ordinary expendable error budgets.
+
+At this scale, an illustrative five-minute window with no failures may contain too
+few requests to prove a tight SLO. Combine windows and report sample count.
+Use budget burn to decide rollout pauses and reliability work; do not treat the
+remaining budget as permission to cause a data leak.
+
+### Measurements and safe operational decisions
+
+- **Metric:** aggregate lag/error/latency; **log:** a sanitized diagnostic event;
+  **trace:** the request path across components; **audit:** who changed or accessed sensitive state.
+- Split queue wait from service time: adding workers can help a queue bottleneck but
+  may overwhelm an already saturated database.
+- Track freshness and backlog age together. An API can be fast while returning an old cancellation.
+- A canary is a small controlled release; rollback reverses traffic/code exposure.
+  It does not undo already-sent money or an incompatible schema change.
+- **RPO** is acceptable data loss; **RTO** is time to restore service. Backups alone
+  prove neither: test restore, replay, and reconciliation against the stated objectives.
+
+Read [Google SRE's audited burn-rate reference](https://sre.google/workbook/alerting-on-slos/)
+alongside the alert table below, and [the runnable regression examples](code-review-example/README.md)
+for concrete deadline, currency, and isolation tests. Neither a passing test suite nor
+one successful game day guarantees every future production failure is covered.
+
 ---
 
 # 1. Start with risks and invariants

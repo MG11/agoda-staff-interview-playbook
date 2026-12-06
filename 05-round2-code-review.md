@@ -2,6 +2,81 @@
 
 The reported platform rounds often end with 10–15 minutes of Python or Java code containing supplier-specific branches. Review the supplied code before replacing it.
 
+## Beginner entry: read what the code actually does
+
+Imagine Palm Hotel searches for a room on December 10. A wrong cache entry can show
+another partner's rate; a timeout disguised as `[]` can tell Palm there are no rooms.
+The review's goal is to preserve business meaning, not merely improve formatting.
+
+**Evidence boundary:** the reports describe supplier branches, injection, cache,
+and exception-review topics; they do not supply these exact snippets. The Java and
+Python examples below are deliberately flawed teaching sketches, not reproduced
+interview code. See [the supplier/Java report audit](14-browser-source-audit.md#8-supplier-booking-api-and-java-review)
+and [the API/testing report audit](14-browser-source-audit.md#1-supplier-bookings-api-review).
+The Java refactor is an uncompiled shape; the [Python teaching example](code-review-example/README.md)
+is a separate runnable implementation, not a complete repair of the booking sketch.
+
+| Term | Plain meaning for a review |
+| --- | --- |
+| Observation | A behavior you can demonstrate from supplied code |
+| Regression test | A focused check that fails with the defect and passes after its correction |
+| DI (dependency injection) | Give the service its clients/cache/clock rather than secretly constructing them |
+| Strategy / registry | Interchangeable supplier behavior / a trusted map that selects it |
+| Deadline / timeout | Latest useful completion time for the whole request / bound for one operation |
+| Bulkhead | A resource limit that prevents one slow supplier from exhausting everyone else's capacity |
+| Idempotency | Repeating the same business operation identity does not create another effect |
+| `UNKNOWN` | The remote operation may have succeeded; the caller does not yet know |
+
+### Trace the Java snippet in three passes
+
+1. **Hit:** `CACHE.get(city + date)` runs before vendor selection. A B request can
+   return A's entry immediately. This demonstrates a key defect, not merely a potential optimization.
+2. **Known-vendor failure:** `call` throws; the catch returns `[]` immediately.
+   `CACHE.put` is never reached. The result falsely means “no availability,” but this
+   exception path does **not** poison the cache.
+3. **Unknown vendor:** neither branch runs; `results` remains empty, and the later
+   cache write stores it. The vendor-free key can now suppress valid-vendor results.
+
+The minimal corrections are a complete structured key, explicit rejection of
+unknown vendors, and typed failure outcomes. Registry-based selection improves
+extensibility after those semantics are understood. It does not automatically supply
+authorization, pooling, deadlines, or thread safety.
+
+### Turn observations into demonstrations
+
+| Original observation | Business impact | Focused correction | Test that proves the distinction |
+| --- | --- | --- | --- |
+| Java key omits vendor/tenant | Wrong partner rates or data | Add authorized identity and all result dimensions | Fill cache for A; query B with same city/date; assert no A hit |
+| Java catch returns `[]` | Outage looks like no rooms | Preserve typed supplier failure | Throw a timeout; assert failure metadata/exception, not valid empty success |
+| Unknown Java vendor falls through | Empty entry suppresses later search | Reject before lookup/write as appropriate to contract | Request unknown vendor; assert rejection and no cache write |
+| Java TTL adds `3600` to milliseconds | Refresh load after 3.6 seconds | Use explicit duration units | Fake clock: valid before one hour, expired exactly at one hour |
+| Python `extras=[]` is shared | Calls can inherit earlier state | Use `None` and create a per-call list | Two omitted-extras calls do not share a list |
+| Python GET mutates remote booking without identity | Retry can create duplicate bookings | Supplier-supported POST/hold plus durable operation identity | Simulate accepted request then lost response; retry same identity and assert one effect |
+
+These are proposed tests for the sketches; do not claim they all exist in the
+runnable example. Its implemented tests and historical regressions are described
+in [its README](code-review-example/README.md).
+
+### Why the Python booking sketch needs more than one-line cleanup
+
+`offer = cache.get(offer_id)` is assigned but not used. Merely checking that it is
+present still does not prove current inventory or ownership. Revalidate with the
+authoritative owner. Parameterize SQL and establish durable workflow identity before
+external side effects. If the supplier accepts a booking and the response is lost,
+persist an uncertain attempt, query status using its reference, and reconcile.
+Returning `False` cannot safely represent both “definitely rejected” and “possibly booked.”
+
+Fixing the mutable default is easy and worthwhile, but saying it makes this code
+production-safe would miss the highest business risks. Conversely, an immediate
+microservice rewrite can obscure the exact bugs. Explain the minimum semantic fixes
+first, then a staged workflow change with tests at each durable boundary.
+
+Resources already indexed: [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110)
+for method semantics, [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests)
+as a provider-specific example, and [risk-based production testing](10-production-testing-observability.md).
+Provider behavior must be checked against the actual supplier contract; the Java sketches
+do not establish a provider's idempotency guarantees.
+
 ## 1. Speak in severity order
 
 Use this order:
