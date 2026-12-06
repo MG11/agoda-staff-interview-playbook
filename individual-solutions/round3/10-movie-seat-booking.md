@@ -4,6 +4,12 @@
 
 > **Evidence note:** The 2021 Agoda report contains this discussion, but it appeared in a later development-manager round rather than Round 3. It remains useful contention and payment-flow practice.
 
+## What was asked
+
+Explain a movie-seat booking flow from payment to confirmation, including simultaneous claims on the same seat and database locking. The question tests contention and booking correctness.
+
+**Source boundary:** [Audit of this specific 2021 report and round correction](../../14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow); [original-source index](../../sources.md#round-3). This appeared in the final 15 minutes of a later development-manager round, not Round 3. The full architecture, hold policy, and scale below extend that discussion for practice.
+
 ## 1. Clarifying questions
 
 - Reserved seating only?

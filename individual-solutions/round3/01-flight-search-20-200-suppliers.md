@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 3 architecture report dated October 8, 2026.
 
+## What was asked
+
+Design flight search across 20–200 suppliers with different protocols and SLAs. Suppliers accept route/date/passenger/cabin queries; duplicate flights require cheapest-fare selection. Return early UI results even when some suppliers take minutes, retain data valid for one hour, and explain late results, reconnect/resume, connector failure, and cache outage/recovery.
+
+**Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture); [original-source index](../../sources.md#round-3). Supplier count, slow responses, early results, and one-hour validity are reported. SSE, queues, cache products, and exact search QPS are solution choices, not mandated technologies.
+
 ## 1. Clarifying questions
 
 - Must all suppliers run, or may a planner select a subset?

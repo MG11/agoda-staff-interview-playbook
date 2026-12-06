@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design a Flight Search System](https://www.hellointerview.com/community/questions/flight-search-system/cmqo58osk0wqc09adkzqvpiwr?company=Agoda) — browser-verified prompt associated with Agoda; each vendor API call has a cost, while supplier count and TTL were not stated.
 
+## What was asked
+
+Aggregate real-time flight prices from third-party vendors when every vendor API call costs money. Explain how to provide useful search results while controlling paid downstream calls.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#5-metered-flight-search); [original-source index](../../sources.md#round-2). Per-call cost is stated; supplier count, cache TTL, quotas, and traffic figures are not. Those values below are assumptions, not constraints imported from another flight-search question.
+
 ## 1. Clarifying questions
 
 - Cost model: per call, per result, quota tier, or contractual daily cap?

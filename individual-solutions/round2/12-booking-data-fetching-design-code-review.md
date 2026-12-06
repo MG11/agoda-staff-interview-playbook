@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Bangkok Staff Software Engineer, July–August 2025](https://leetcode.com/discuss/interview-experience/7082771) — browser-verified platform-round report covering architecture, REST/authentication, code review, and QA.
 
+## What was asked
+
+Review an existing booking/data-fetching architecture, REST contracts, authentication/connectivity, supplied code, and QA. Code discussion includes supplier Strategy and error handling. This is the report's platform review, not its separate concert flash-sale architecture question.
+
+**Source boundary:** [Audit of this report's two prompts](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale); [original-source index](../../sources.md#round-2). The supplied architecture and code are not reproduced in the audit; the worked design below is representative practice, not the original interview artifact.
+
 ## 1. Clarifying questions
 
 - Who consumes the data: suppliers, internal services, or customers?

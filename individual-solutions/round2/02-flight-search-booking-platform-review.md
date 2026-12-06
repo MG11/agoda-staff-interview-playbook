@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 2 platform report from the September–October 2026 selected-candidate experience.
 
+## What was asked
+
+Improve a supplied flight search and booking architecture, its API contracts, and its behavior when external suppliers fail. Explain QA and nonfunctional validation, then review supplier-specific code and booking HTTP methods. This is an existing-system review, not the same report's separate Round 3 greenfield aggregation question.
+
+**Source boundary:** [Audit of this report's Round 2 and Round 3 prompts](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture); [original-source index](../../sources.md#round-2). The 20–200 supplier count and one-hour validity belong to its Round 3 prompt; do not treat them as mandatory Round 2 constraints.
+
 ## 1. Clarifying questions
 
 - Does the supplied design own inventory or only aggregate supplier offers?

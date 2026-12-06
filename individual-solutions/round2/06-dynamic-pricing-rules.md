@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design a Pricing System](https://www.hellointerview.com/community/questions/pricing-system/cmri6hc6y1o9908adc1e8n2n3?company=Agoda) — browser-verified prompt associated with Agoda; no visible round or numeric constraints.
 
+## What was asked
+
+Design a system to define, manage, and apply discounts, tiered prices, and real-time pricing rules. The core problem is rule management and price evaluation, rather than supplier-search aggregation.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#6-pricing-rules); [original-source index](../../sources.md#round-2). No numeric constraints or interview round were visible. Versioning, precedence, APIs, and scale below are proposed solution decisions.
+
 ## 1. Clarifying questions
 
 - Rule authors, approval workflow, and regulatory controls?

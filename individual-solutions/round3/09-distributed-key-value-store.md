@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Software Engineer, Bangkok, December 2021](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer) — browser-verified Round 3 report covering CAP, eventual consistency, and key-range routing.
 
+## What was asked
+
+Design a distributed key-value store and discuss CAP, eventual consistency, and key-range routing. Explain how keys reach the right nodes and what reads/writes mean during failures.
+
+**Source boundary:** [Audit of this specific 2021 report](../../14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow); [original-source index](../../sources.md#round-3). This was a Software Engineer Round 3 report, not a current Staff-specific prompt. The Dynamo-style design, consensus option, and numeric scale below are practice choices.
+
 ## 1. Clarifying questions
 
 - `GET/PUT/DELETE` only, or TTL, scan, CAS, and watch?

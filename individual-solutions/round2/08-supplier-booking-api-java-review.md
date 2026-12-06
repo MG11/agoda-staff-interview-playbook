@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Staff Software Engineer Interview Experience](https://leetcode.com/discuss/post/8292630) — browser-verified May 25, 2026 Staff platform/system-design report specifying 10–20 suppliers and roughly 100 peak requests/minute.
 
+## What was asked
+
+Design/review a supplier booking API for 10–20 suppliers at roughly 100 peak requests/minute, with recent-booking and future-check-in windows. Discuss isolation from the core booking service, pagination/incremental sync, replicas/CDC, throttling, authentication, and supplier isolation; then review Java code for responsibilities, injection, validation, caching, and errors.
+
+**Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#8-supplier-booking-api-and-java-review); [original-source index](../../sources.md#round-2). Supplier count and peak request rate are reported. Additional SLOs, retention, schemas, and architecture below are practice assumptions.
+
 ## 1. Clarifying questions
 
 - Confirm 10–20 suppliers and ~100 requests/minute total.

@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Staff Software Engineer, Bangkok, May 2026](https://leetcode.com/discuss/post/8487700) — browser-verified platform-round report covering an incomplete flight search/booking aggregator and booking-service review.
 
+## What was asked
+
+Improve an incomplete flight search/booking aggregator and its API: freshness, caching, pagination, reducing downstream calls, deduplication, authentication, and preventing double bookings. Review booking-service code for missing exceptions and structure.
+
+**Source boundary:** [Audit of this report](../../14-browser-source-audit.md#9-flight-aggregator-and-10m-dau-payment-gateway); [original-source index](../../sources.md#round-2). The same report's 10M-DAU figure belongs to its Round 3 payment gateway, not this aggregator. Search scale and SLOs below are assumptions.
+
 ## 1. Clarifying questions
 
 - Supplier count, quotas, costs, feeds, and latency?

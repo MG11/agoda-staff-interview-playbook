@@ -4,6 +4,12 @@
 
 > **Evidence note (updated December 3, 2026):** Retained from the supplied question bank as preparation for the reported Agoda concert flash-sale design. A December 3, 2026 authenticated browser audit found this question in Hello Interview's Agoda-filtered catalog; its detail timeline visibly lists Agoda Staff reports from late July and late June 2026, so the Agoda association is visible, though the exact round is unspecified. The concert flash-sale variant is also reported in LeetCode post 7082771. These are community reports, not official Agoda confirmation.
 
+## What was asked
+
+Design a Ticketmaster-like booking system supporting seated and general-admission tickets, high traffic, flash sales, limited inventory, and concurrent buyers. Prevent conflicting purchases while handling the demand burst.
+
+**Source boundary:** [Audit of the ticket prompt](../../14-browser-source-audit.md#15-ticket-booking); [audit of the separately reported concert variant](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale); [original-source index](../../sources.md#round-3). These are related but distinct sources. Exact traffic counts, hold duration, waiting-room policy, and implementation below are practice assumptions; attribution caveats remain above.
+
 ## 1. Clarifying questions
 
 - Assigned seats, general admission, or both?

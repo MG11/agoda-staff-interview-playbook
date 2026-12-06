@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda interview experience, Staff Software Engineer](https://leetcode.com/discuss/post/8577055/agoda-interview-experience-staff-softwar-2rqj/) — browser-verified Staff platform-round report, posted October 18, 2026.
 
+## What was asked
+
+Review an existing API through which external suppliers pull their bookings from Agoda. Supplier reads pass through an external API into the internal booking API/database, which also handles checkout writes. Improve the existing `POST /getBookings` contract, authentication, isolation, rate limits, pagination, read/write separation, and production testing.
+
+**Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#1-supplier-bookings-api-review); [original-source index](../../sources.md#round-2). The 10–20 suppliers and roughly 100 requests/minute used below come from the separate [supplier API and Java-review report](https://leetcode.com/discuss/post/8292630), not this prompt. Other estimates and the proposed architecture are practice assumptions.
+
 ## 1. Clarifying questions
 
 - Is the stated 100 requests/minute total or per supplier, and what is the burst/page size?

@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Senior Software Engineer Interview Experience](https://leetcode.com/discuss/interview-experience/6859065) — browser-verified June 19, 2025 platform-round report combining internal inventory with external hotel providers.
 
+## What was asked
+
+Design a scalable, fault-tolerant hotel inventory lookup that combines internal Agoda data with external provider data. Clarify whether you are only aggregating availability or also managing authoritative inventory: those are different responsibilities.
+
+**Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#14-hotel-inventory-aggregation); [original-source index](../../sources.md#round-2). This was a Senior platform-round prompt; that report's Round 3 was culture fit. Vendor counts, refresh intervals, and owned-inventory reservation mechanisms below are practice extensions.
+
 ## 1. Clarifying questions
 
 - Internal inventory owner versus external providers?

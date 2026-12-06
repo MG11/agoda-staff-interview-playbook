@@ -4,6 +4,12 @@
 
 The reported prompt does not identify the supplied diagrams or new product. Do not invent them. Use this repeatable Staff-level evaluation and instantiate it with the interviewer’s requirements.
 
+## What was asked
+
+Compare supplied architectures, explain their pros/cons and suitable use cases, identify bottlenecks and fixes, and design high-level components for another problem. The report does not disclose the diagrams or the new product.
+
+**Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison); [original-source index](../../sources.md#round-3). The answer below is a reusable evaluation method, not a reconstruction of undisclosed interview diagrams or requirements.
+
 ## 1. Clarifying questions
 
 - Business operation, correctness invariant, users, traffic, payload, and growth?

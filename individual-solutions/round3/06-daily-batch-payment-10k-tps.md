@@ -4,6 +4,12 @@
 
 > **Evidence note (updated December 3, 2026):** The full prompt and 10,000-TPS constraint were browser-verified. A December 3, 2026 authenticated browser audit found the question in the Hello Interview catalog, and its timeline lists an Agoda Staff report from late November 2025—but that report describes a 10M-DAU payment gateway, not this generic 10k-TPS daily-batch specification. Confidence: medium for the page association, limited for the exact constraints. These are community reports, not official Agoda confirmation; treat this as high-value payment practice rather than a confirmed Agoda Round 3 assignment.
 
+## What was asked
+
+Design a payment system that requests external approval/denial, holds approved amounts, and batches all transactions daily for final processing, supporting 10,000 transactions/second. The key distinction is online approval followed by a separate daily processing stage.
+
+**Source boundary:** [Audit of this specific prompt and its attribution caveat](../../14-browser-source-audit.md#18-daily-batch-payment-system); [original-source index](../../sources.md#round-3). Daily batching and 10k TPS appear in the generic prompt; the associated Agoda report instead describes a 10M-DAU gateway. Sustained-versus-peak interpretation, batch windows, and storage estimates below are assumptions.
+
 ## 1. Clarifying questions
 
 - Is 10k TPS sustained or peak?

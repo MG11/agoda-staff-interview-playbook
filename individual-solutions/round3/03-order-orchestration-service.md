@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design an Order Orchestration Service](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda) — browser-verified prompt with Agoda visibly associated; no round, volume, or mandated protocol was shown.
 
+## What was asked
+
+Coordinate payment, inventory, vendors, and user communication to complete orders reliably across distributed services. Explain consistency and recovery when only some steps succeed.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#16-order-orchestration); [original-source index](../../sources.md#round-3). No volume, SLA, interview round, or mandatory workflow protocol was visible. Saga steps, ordering, and compensation policies below are proposed solution decisions.
+
 ## 1. Clarifying questions
 
 - Product/order type and participating domains?

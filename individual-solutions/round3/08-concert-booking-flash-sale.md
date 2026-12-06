@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Bangkok Staff Software Engineer, July–August 2025](https://leetcode.com/discuss/interview-experience/7082771) — browser-verified architecture-round report emphasizing flash-sale bottlenecks, trade-offs, scale, metrics, and telemetry.
 
+## What was asked
+
+Design a concert-booking system resembling a flash sale. Discuss bottlenecks, architectural trade-offs, scale, metrics, and telemetry when many customers compete for limited tickets.
+
+**Source boundary:** [Audit of this report's architecture-round prompt](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale); [original-source index](../../sources.md#round-3). No traffic count or hold duration was stated. The waiting room, inventory model, payment ordering, and numerical estimates below are proposed practice decisions.
+
 ## 1. Clarifying questions
 
 - Assigned seats, GA, or both?

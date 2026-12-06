@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Staff Backend Interview Experience, one-day fast track](https://leetcode.com/discuss/post/8540150/agoda-staff-backend-interview-experience-g36h) — browser-verified Staff platform/code-review report, posted September 26, 2026.
 
+## What was asked
+
+Improve a search service that calls multiple vendors, aggregates their results, stores them, and returns data valid for one hour. Discuss cache/database fallback, expiration stampedes, vendor separation, indexes, authentication, and refactoring vendor-specific branches into maintainable parallel calls.
+
+**Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#3-vendor-search-service); [original-source index](../../sources.md#round-2). One-hour validity is reported; exact traffic, vendor count, stale-serving permission, and technology choices below are design assumptions.
+
 ## 1. Clarifying questions
 
 - Is one hour a hard maximum age, a normal TTL, or a stale fallback limit?

@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design a Payment Orchestration Layer](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda) — browser-verified prompt visibly associated with Agoda and PayPal; no numeric throughput was stated.
 
+## What was asked
+
+Design a high-throughput marketplace payment layer that coordinates multi-party splits across internal services, external processors, banks, and tax APIs. Provide an atomic business outcome and a robust strategy for partial failures.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#17-payment-orchestration); [original-source index](../../sources.md#round-3). No numeric throughput or exact round was stated. The local ledger boundary and external saga below are proposed ways to meet the business goal, not a source-mandated distributed transaction.
+
 ## 1. Clarifying questions
 
 - Pay-in only, or also split settlement/payout?

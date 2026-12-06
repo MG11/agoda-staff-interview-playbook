@@ -2,6 +2,12 @@
 
 > **Source:** [LeetCode — Agoda Staff Software Engineer, Bangkok, May 2026](https://leetcode.com/discuss/post/8487700) — browser-verified Round 3 report specifying a payment gateway for 10 million DAU, external-provider integration, and reconciliation.
 
+## What was asked
+
+Design a payment gateway for 10 million daily active users, including payment transactions, an external provider such as Stripe, and reconciliation. Explain safe processing and recovery when local and provider records disagree.
+
+**Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#9-flight-aggregator-and-10m-dau-payment-gateway); [original-source index](../../sources.md#round-3). 10M DAU is reported, but payments per user, peak TPS, and transaction protocol are not. This is not the separate 10k-TPS daily-batch prompt.
+
 ## 1. Clarifying questions
 
 - Gateway/processor role, countries, currencies, and payment methods?

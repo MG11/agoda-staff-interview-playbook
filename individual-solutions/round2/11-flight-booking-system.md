@@ -2,6 +2,12 @@
 
 > **Source:** [Reddit — Backend Staff/SSE Agoda interview experience](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) — browser-verified October 2025 platform-round report covering contention, payment failures, and aggregator synchronization.
 
+## What was asked
+
+Discuss a flight-booking platform under contention, payment failures, and synchronization with external aggregators. Focus on safely completing a booking when inventory or external outcomes can change, rather than just searching flights.
+
+**Source boundary:** [Audit of this report's platform round](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison); [original-source index](../../sources.md#round-2). The source does not prescribe traffic counts, hold duration, or a transaction protocol; the detailed workflow below is practice synthesis.
+
 ## 1. Clarifying questions
 
 - Does Agoda own any inventory (allotments/seat blocks) or is every seat supplier-owned?

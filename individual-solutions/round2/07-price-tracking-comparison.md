@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design a Price Tracking and Comparison Platform](https://www.hellointerview.com/community/questions/product-price-tracker/cmpele7t907y00ead5ml3e2qc?company=Agoda) — browser-verified prompt associated with Agoda, Meta, and Expedia; no polling frequency or scale was stated.
 
+## What was asked
+
+Track product prices across retailers over time, show historical trends, and alert users when prices drop. Unlike a current-price aggregator, this system must preserve price history and detect changes.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#7-price-tracking); [original-source index](../../sources.md#round-2). Polling frequency, product/user counts, and exact alert semantics were not stated; the solution chooses them as practice assumptions.
+
 ## 1. Clarifying questions
 
 - Product types: retail products, hotels, flights, or generic?

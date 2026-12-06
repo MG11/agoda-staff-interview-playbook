@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design an E-commerce Product Information Collector](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda) — browser-verified Agoda-associated prompt specifying 100+ vendors and hourly expiry.
 
+## What was asked
+
+Given a product ID, fetch and aggregate product information from 100+ vendors. The collected data expires every hour. Explain how to retrieve and serve that information reliably across many vendors.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#10-product-data-aggregator); [original-source index](../../sources.md#round-2). The vendor count and hourly expiry are stated. Scheduled ingestion, entity matching, storage choices, and traffic estimates below are proposed design decisions.
+
 ## 1. Clarifying questions
 
 - Product identifier quality: GTIN/UPC/ISBN or merchant-specific?

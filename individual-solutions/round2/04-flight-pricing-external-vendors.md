@@ -2,6 +2,12 @@
 
 > **Source:** [Hello Interview — Design a Flight Pricing System for External Vendors](https://www.hellointerview.com/community/questions/flight-pricing-system/cmspdh2ze07gq08ad2s41j7q7?company=Agoda) — browser-verified prompt with Agoda visible under “Asked at”; no round or numeric scale was shown.
 
+## What was asked
+
+Design flight-pricing APIs for external vendors, supporting dynamic pricing, fairness and consistency, high throughput/availability, rate limiting, and access control. The task is to expose prices safely and consistently, not merely collect flight-search results.
+
+**Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#4-flight-pricing-for-external-vendors); [original-source index](../../sources.md#round-2). The page associates the question with Agoda but gives no visible round or numeric scale. The solution's numbers and implementation are practice synthesis.
+
 ## 1. Clarifying questions
 
 - Are we exposing supplier cost, calculated sell price, or an immutable quote?

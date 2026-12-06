@@ -2,6 +2,8 @@
 
 Every supplied prompt has its own standalone answer using the 15-step HLD structure in `../00-complete-interview-framework.md`. This preserves the user-supplied list even where browser verification found weaker Agoda attribution or different round placement; see `../14-browser-source-audit.md`.
 
+Each answer starts with its respective original source link and a **What was asked** summary. The linked source audit identifies reported constraints and evidence caveats; the remaining solution is practice synthesis, not a source-provided answer. Numeric estimates, SLOs, APIs, and technology choices are design assumptions unless explicitly identified as reported constraints.
+
 ## Round 2 — Platform, API, and code review
 
 | # | Question and answer | Original source |

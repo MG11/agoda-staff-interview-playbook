@@ -2,6 +2,12 @@
 
 > **Source:** [Jointaro — Agoda Senior Software Engineer interview, Bangkok](https://www.jointaro.com/interviews/companies/agoda/experiences/senior-software-engineer-bangkok-july-16-2025-no-offer-negative-01bd1ff6/) — browser-verified July 16, 2025 Technical 2 HLD report.
 
+## What was asked
+
+Expose vendor-specific Agoda functionality through an API so each vendor can retrieve its own bookings. The essential boundary is that a vendor must not retrieve another vendor's records.
+
+**Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#13-vendor-bookings-api); [original-source index](../../sources.md#round-2). This is a Senior Technical 2 HLD report. It gives no supplier count, traffic, date filters, TTL, or detailed follow-ups; those additions below are practice assumptions.
+
 ## 1. Clarifying questions
 
 - How many vendors, request rate, booking volume, and retention?
