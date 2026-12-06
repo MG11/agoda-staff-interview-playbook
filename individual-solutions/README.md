@@ -4,6 +4,12 @@ Every supplied prompt has its own standalone answer using the 15-step HLD struct
 
 Each answer starts with its respective original source link and a **What was asked** summary. The linked source audit identifies reported constraints and evidence caveats; the remaining solution is practice synthesis, not a source-provided answer. Numeric estimates, SLOs, APIs, and technology choices are design assumptions unless explicitly identified as reported constraints.
 
+## How to read each solution
+
+Start with the **beginner guide**: the concrete story, actors, scope, and glossary. Then read the **HLD walkthrough** to understand each component and trace a request, background processing, and failure recovery. Read the **issue explanations** next: each connects a risk to an example, business impact, fix, and trade-off. Finally, return to the original 15-step solution for capacity, contracts, deeper design, and interview practice.
+
+All 24 solutions include these question-specific explanations and **learning resources**. Original prompt links establish what was asked; technical references explain implementation concepts and do not establish Agoda's internal design. The existing diagrams and full solutions remain in place.
+
 ## Round 2 — Platform, API, and code review
 
 | # | Question and answer | Original source |

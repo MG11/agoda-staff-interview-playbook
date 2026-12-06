@@ -8,6 +8,95 @@ Coordinate payment, inventory, vendors, and user communication to complete order
 
 **Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#16-order-orchestration); [original-source index](../../sources.md#round-3). No volume, SLA, interview round, or mandatory workflow protocol was visible. Saga steps, ordering, and compensation policies below are proposed solution decisions.
 
+## Beginner guide: one order crosses several independent businesses
+
+Imagine Niran books a RiverView room. Our inventory service reserves availability,
+the payment service authorizes his card, RiverView confirms its reservation, and
+we capture payment and notify Niran. Each participant can succeed while another fails.
+
+**Actors:** customer, order coordinator, inventory owner, payment owner, vendor,
+notification workers, and repair operators.
+**Simple goal:** know which steps really happened, finish or explicitly repair the
+order, and never charge/book twice merely because a response was lost.
+
+**Scope:** sequence, durable progress, deadlines, cancellations, and recovery.
+Inventory calculations, card processing, and vendor fulfillment remain domain
+responsibilities; the orchestrator is not allowed to write their databases directly.
+Email delivery is not a prerequisite for a correctly confirmed order.
+
+**Original versus practice:** the prompt names participating domains and consistency
+needs but supplies no mandatory starting diagram, volume, or workflow protocol.
+RiverView is fictional; vendor-confirmation-as-pivot and authorization-first are
+chosen practice policies. Another product may have a different irreversible step.
+
+Read this guide, the issue stories, and the architecture walkthrough first. Then
+follow the state machine and step budgets; finally study engines, migration, and
+failure tests. The existing 15-step structure supplies the complete technical answer.
+
+### Small glossary
+
+| Term | Meaning for Niran's order |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Orchestrator | Coordinator recording which domain step is next |
+| Saga / compensation | Series of local commits / a business action undoing an earlier effect |
+| Pivot / forward recovery | First not-cleanly-reversible step / finishing required work after it |
+| Authorize / capture / void | Hold card capacity / collect funds / remove unused authorization |
+| Idempotent step | Re-delivery uses the same identity and does not repeat the intended effect |
+| Outbox / inbox | Durable outgoing work / incoming-event deduplication record |
+| Lease / fence | Temporary worker ownership / rejecting an old worker's writes |
+| 3DS / PSP | Customer card authentication / payment service provider |
+| DLQ / reconciliation | Isolated failed messages / comparing records to resolve unfinished work |
+| Version / RPO / RTO | Workflow definition or state revision / tolerated data loss / recovery time |
+
+### Issues explained: why “try each API and roll back” is insufficient
+
+These risks motivate the proposed solution; they are not disclosed defects in an
+original source implementation.
+
+#### Assuming a database rollback undoes vendor success
+
+**Meaning:** a local rollback cannot cancel a reservation committed in RiverView's system.
+**Example:** the vendor confirms, then capture fails and the orchestrator deletes its order.
+**Impact:** RiverView still expects a guest, the customer may owe money, and operators
+cannot see the obligation because the local record disappeared.
+**Fix:** persist every outcome, identify the pivot, and recover payment forward after
+vendor confirmation; cancel explicitly only under the vendor's cancellation terms.
+**Tradeoff:** the workflow may remain action-required or incur a cancellation penalty.
+A saga restores business consistency, not the illusion that nothing ever happened.
+
+#### Retrying a command without knowing whether it succeeded
+
+**Meaning:** a timeout reveals missing knowledge, not a failed external effect.
+**Example:** RiverView creates reservation R101, but the response to our worker is lost.
+**Impact:** repeating with a new reference may create R102 and consume another room.
+**Fix:** persist the step identity before send, reuse it for an unknown resend, and
+query vendor/payment status by the known reference before starting a new attempt.
+**Tradeoff:** some vendors lack strong idempotency/status APIs; such cases need
+bounded reconciliation and manual review, not a claim of universal exactly-once delivery.
+
+#### Forgetting that reservations and authorizations expire
+
+**Meaning:** the order crosses independent clocks, not one common transaction deadline.
+**Example:** a 15-minute card challenge consumes the inventory hold; the vendor later
+confirms just as the authorization reaches its capture window.
+**Impact:** the order may be confirmed without inventory or with uncollectible payment.
+**Fix:** nest step deadlines within reservation and payment lifetimes, extend owned
+holds safely, store provider `auth_expires_at`, and request a new method before the
+vendor's useful cancellation deadline.
+**Tradeoff:** longer reservations reduce availability; short deadlines hurt conversion.
+Product and partner terms must choose the policy, not an arbitrary worker timeout.
+
+#### Deploying new workflow code over old in-flight orders
+
+**Meaning:** long-lived orders may reach a step whose semantics changed after creation.
+**Example:** version N authorizes first; N+1 expects immediate capture before vendor work.
+**Impact:** replay or resume can skip money collection or capture it twice.
+**Fix:** pin definition versions and keep compatible handlers until old workflows drain;
+test recorded histories and introduce new states before emitting them.
+**Tradeoff:** several versions coexist operationally. A rollback changes new routing,
+not the history of already-executed business actions.
+
 ## 1. Clarifying questions
 
 - Product/order type and participating domains?
@@ -97,6 +186,67 @@ flowchart LR
     Bus --> Analytics
     Recon[Reconciliation / Repair] --> Order
 ```
+
+### Architecture walkthrough: coordinator state is not everyone's data
+
+This **conceptual HLD** describes responsibilities, not a required microservice fleet.
+The solid domain arrows represent commands/status reads; they may be direct calls
+or queued activities. Dotted DB-to-bus arrows are asynchronous committed facts.
+
+- **Client → Order API/Orchestrator:** submit one intended order with an idempotency
+  key; GET retrieves durable progress even if the original request timed out.
+- **Order → Workflow DB + Outbox:** commit order/step state, version, deadlines, and
+  outgoing work. This DB owns progress, not inventory quantities or bank balances.
+- **Order → Inventory Service:** reserve/extend/release by stable reservation identity.
+  Inventory decides whether that reservation is valid.
+- **Order → Payment Service:** authorize/capture/void/refund by stable operation
+  identities. Payment owns money facts and supplies the authorization expiry.
+- **Order → Vendor/Fulfillment:** confirm/query/cancel fulfillment under the partner's
+  contract. Vendor confirmation is the chosen pivot in this illustrative policy.
+- **Workflow DB → Event Bus:** an outbox relay publishes committed facts after the
+  local transaction. Publishing and DB commit are not one external transaction.
+- **Bus → Communication:** send customer messages idempotently from durable facts.
+  Notification retries do not rerun inventory or payment.
+- **Bus → Analytics:** build eventual reporting; reports do not advance workflows.
+- **Reconciliation/Repair → Order:** scan overdue/unknown steps, query domain owners,
+  and submit guarded repair actions through the orchestrator.
+
+Domain services need their own durable state and idempotency; this drawing does not
+claim that one workflow DB transaction atomically commits their outcomes too.
+The sequence diagram compresses durable step scheduling into command arrows.
+
+#### Numbered happy path
+
+1. Niran's key is bound to his order request and workflow version.
+2. The coordinator persists reserve work, then inventory returns a reservation.
+3. It records authorization work; Payment returns approved capacity plus expiry.
+4. It records vendor-confirm work; RiverView confirms reservation R101.
+5. At the pivot, the coordinator records the vendor obligation and schedules capture.
+6. Payment captures within the authorization window and returns a durable result.
+7. The coordinator commits confirmed progress and notification outbox together.
+8. Niran can query confirmation; communication and analytics catch up asynchronously.
+
+#### Cancellation before and after the pivot
+
+1. Before vendor confirmation, cancel only after resolving any unknown vendor command;
+   then void authorized money and release inventory through their owners.
+2. After confirmation, a failed capture triggers forward recovery: resolve unknown,
+   retry eligible definite failure with a new operation, or reauthorize if expired.
+3. If necessary ask Niran for a payment method before the recorded payment deadline.
+4. If recovery is exhausted, explicitly cancel RiverView's reservation under its
+   penalty policy, void/refund as applicable, release inventory, and notify Niran.
+5. A compensation failure remains durable pending work; “cancelled” must not conceal
+   an outstanding vendor obligation or unresolved charge.
+
+#### Failure recovery and tradeoffs
+
+A worker crash after domain success is repaired with the saved step identity and
+status lookup; short leases plus conditional versions prevent two owners advancing
+the same state. An outbox crash delays facts but does not erase progress. A poison
+event has a DLQ owner and replay procedure. Reconciliation compares what the workflow
+expects with what each domain actually committed. Orchestration buys one queryable
+recovery story at the cost of durable timers, versioning, and operational ownership.
+Choreography is still useful for analytics/email, whose failure must not block money.
 
 ## 9. Components
 
@@ -217,6 +367,17 @@ State-transition/model tests, duplicate commands/events, timeout before/after se
 **Exactly once?** Stable identities and conditional effects over at-least-once transport.
 
 **Interviewer checkpoint:** After the state model, pause: "Is vendor confirmation the pivot—can a confirmed vendor booking be cancelled, and at what penalty—so a capture failure means forward recovery before cancellation?"
+
+## Learning resources
+
+Evidence: [original order prompt](https://www.hellointerview.com/community/questions/order-orchestrator-service/cmri6he7p1nyu08adu664c59p?company=Agoda)
+and [specific audit](../../14-browser-source-audit.md#16-order-orchestration) state the
+participants without mandating a protocol. These are **technical learning, not question evidence**:
+
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): local transactions, compensation, and why a pivot changes recovery.
+- [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): committing progress and publishable work without a DB-to-broker gap.
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): why unknown resends reuse a key but a definite failed operation may need a new attempt.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): authorization expiry and capture timing.
 
 ## Spoken close
 

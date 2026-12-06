@@ -8,6 +8,94 @@ Design a payment gateway for 10 million daily active users, including payment tr
 
 **Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#9-flight-aggregator-and-10m-dau-payment-gateway); [original-source index](../../sources.md#round-3). 10M DAU is reported, but payments per user, peak TPS, and transaction protocol are not. This is not the separate 10k-TPS daily-batch prompt.
 
+## Beginner guide: payment success can arrive after the browser gives up
+
+Imagine Tessa pays 12,000 THB minor units at LotusShop. Our gateway sends a capture
+to Processor A; the processor collects it but the response is lost. Tessa presses
+“pay” again. We need to recover the first operation, not charge her via Processor B.
+The amount and shop are fictional teaching examples.
+
+**Actors:** shopper, merchant app, gateway, token vault, risk/authentication,
+payment processors (PSPs), webhook workers, and Finance/reconciliation.
+**Simple goal:** process one intended payment safely and show recoverable status
+even when the gateway and provider learn the result at different times.
+
+**Scope:** tokenized methods, intents, attempts, authorization/capture/refund, routing,
+callbacks, and financial reconciliation. Bank network internals, shop inventory,
+and a complete merchant-of-record business are not implicitly included.
+
+**Starting point versus assumptions:** the report supplies 10M DAU, a provider such
+as Stripe, and reconciliation; it does not disclose an original topology or TPS.
+Three attempts per DAU, multiple providers, routing policy, and four-nines API
+availability below are practice assumptions. DAU includes people who only browse.
+
+Read the issues and HLD walkthrough, then entities/API and the critical flow.
+Capacity and three-way reconciliation make more sense after the identity rules.
+The 15-step solution keeps the full detail; this guide translates its motivations.
+
+### Small glossary
+
+| Term | Meaning for Tessa's payment |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| DAU / TPS | Daily active users / payment operations per second |
+| Intent / attempt / operation | One intended purchase / one method-provider try / one authorize, capture, void, or refund |
+| PSP / affinity | Payment provider / keeping an in-flight attempt on its original provider |
+| PAN / token / PCI zone | Card number / substitute reference / restricted card-data environment |
+| 3DS / APM / next_action | Card authentication / alternative payment method / required customer step |
+| Authorization / capture | Reserving card capacity / collecting it |
+| Webhook / idempotency | Provider callback / safe replay of one intended operation |
+| Ledger / reconciliation break | Internal financial record / unexplained disagreement with external records |
+| Outbox / bulkhead | Durable event work / isolated dependency capacity |
+| p99 / RPO / RTO | Tail-latency percentile / tolerated lost state / recovery time |
+
+### Issues explained: availability must not mean “try another charge”
+
+These are design hazards to test, not confirmed defects of a supplied gateway.
+
+#### Sizing from DAU as if every user pays equally
+
+**Meaning:** active users measure participation, not transaction volume.
+**Example:** 10M users at 0.1 attempts/day produce 1M attempts; at three they produce 30M.
+**Impact:** both infrastructure budget and provider quotas can be wrong by 30×,
+and retries/webhooks add traffic not counted in the shopper request rate.
+**Fix:** confirm paying fraction, attempts, burst shape, methods, and downstream
+amplification; retain the documented sensitivity rather than claiming exact TPS.
+**Tradeoff:** planning has a range until measurements arrive. Headroom protects launch
+but does not justify inventing a source-reported throughput target.
+
+#### Rerouting an ambiguous in-flight payment
+
+**Meaning:** a circuit breaker knows provider health, not whether a particular charge happened.
+**Example:** Processor A times out after capture; routing Tessa to B creates a second capture.
+**Impact:** improved response availability becomes a duplicate-money incident.
+**Fix:** keep saved operation identity/provider affinity, return processing, query by
+known reference, and route only new eligible attempts after the old result is resolved.
+**Tradeoff:** one customer's payment can wait during A's outage even when B is healthy.
+That is safer than treating unknown as declined.
+
+#### Letting ordinary services see raw card data
+
+**Meaning:** handling a card number expands the systems that must protect it.
+**Example:** LotusShop posts PAN to the ordinary API and request logs store the payload.
+**Impact:** breach exposure and PCI scope extend to logging, analytics, and API workers.
+**Fix:** hosted fields send card data directly to the vault/PCI boundary; normal
+services receive tokens and avoid sensitive payload logging.
+**Tradeoff:** tokenization reduces exposure, not all compliance obligations; hosted
+integration, vault availability, and controlled credential migration still matter.
+
+#### Confusing API status with bank settlement truth
+
+**Meaning:** a local captured status, a provider settlement line, and a net bank credit
+describe different stages/granularities of the money lifecycle.
+**Example:** A captured 12,000-unit payment settles in a fee-adjusted batch, but the bank
+credit is delayed. Comparing one payment to the full bank credit flags a false mismatch.
+**Impact:** genuine missing captures are overlooked or incorrect adjustments erase funds.
+**Fix:** reconcile ledger-to-provider operations, then provider payout batches-to-bank
+net credits, with currency/fees/value dates and owned aging cases.
+**Tradeoff:** reconciliation is a continuing operational process, not a nightly query
+that labels every mismatch failed and retries payment.
+
 ## 1. Clarifying questions
 
 - Gateway/processor role, countries, currencies, and payment methods?
@@ -117,6 +205,67 @@ flowchart LR
     Recon[Reconciliation] --> DB
 ```
 
+### Architecture walkthrough: separate checkout, callbacks, and close
+
+This **conceptual HLD** is not an actual Agoda or Stripe deployment. Solid arrows
+show access/calls; DB events are background work. Returning processing is a valid
+API result, not evidence that every downstream dependency completed.
+
+- **App → API Gateway/Auth/Rate Limit → Payment API:** validate merchant identity,
+  limits, operation schema, and idempotency. Tokens/IDs cannot authorize another
+  merchant to access Tessa's intent.
+- **Payment API → Token Vault/PCI Zone:** resolve an allowed token for processing.
+  Raw PAN goes directly from hosted fields to this zone, not through ordinary APIs.
+- **Payment API → Risk/3DS:** risk can approve, deny, hold, or request customer action.
+  A challenge may continue asynchronously; abandonment is not a captured payment.
+- **Payment API → State Machine → Payment DB/Ledger/Outbox:** persist intent, attempt,
+  operation key/provider identity, and known facts. This is internal write authority;
+  no PSP call begins without durable operation identity.
+- **State Machine → Provider Router → Adapters → Multiple PSPs:** eligibility and
+  policy choose a provider; adapters translate capabilities without losing references.
+  The PSP owns its operation outcome; our ledger owns the internal accounting record.
+- **PSPs → Webhook Ingress → State Machine:** callbacks are an independent async
+  result path. Verify signatures, deduplicate event IDs, and use state guards so
+  callback-before-response and response-before-callback converge.
+- **DB → Event Bus:** relay committed status/accounting facts to downstream consumers.
+  The drawing intentionally does not enumerate every dashboard/report consumer.
+- **Reconciliation → DB:** process encrypted provider statements and bank records,
+  record breaks, and apply audited repairs rather than overwriting immutable history.
+
+Reconciliation also needs provider/bank evidence reads, omitted as implementation
+detail. Dashboards/cache are derived; they cannot decide whether capture occurred.
+
+#### Numbered happy path
+
+1. Hosted card fields obtain a token without exposing PAN to LotusShop's normal API.
+2. The merchant creates Tessa's intent; confirmation binds a key to the request hash.
+3. Risk/authentication completes or returns an explicit required action.
+4. The state machine stores the attempt/provider and operation before dispatch.
+5. The adapter sends authorization; subsequent capture follows merchant policy.
+6. Confirmed operation results update guarded state, appropriate ledger facts, and outbox.
+7. The response/status API tells Tessa the known outcome; webhook duplicates do not repeat it.
+8. Settlement reports and bank payouts later participate in three-way reconciliation.
+
+#### Cancellation, refund, and method changes
+
+1. Cancel an uncaptured authorization with a durable void operation after resolving
+   any unknown capture; cancellation cannot erase money already collected.
+2. A captured payment gets an independently idempotent refund guarded by remaining
+   refundable amount, not a transition back to “failed.”
+3. A definite soft decline may start an eligible new operation with a new key;
+   unknown resend keeps the original key. Hard decline requires another method.
+4. A new method/provider attempt preserves the intent and the resolved history of
+   previous attempts; do not reset captured facts because the shopper retries.
+
+#### Failure recovery and tradeoffs
+
+If a PSP call times out, save unknown, use the known reference/webhook, and escalate
+aged uncertainty. If DB is unavailable before durable identity, do not send money.
+If provider success precedes a failed local journal write, return/retrieve processing
+and repair from the saved operation and external evidence. Fenced home-region
+failover prevents two gateways owning one payment. Smart routing improves conversion
+for new work, while sticky in-flight routing deliberately limits aggressive failover.
+
 ## 9. Components
 
 - Edge authenticates merchant and limits abuse.
@@ -218,6 +367,17 @@ PCI segmentation, tokenization, encryption, secret rotation, signed webhooks, le
 **Four nines despite PSP outage?** Gateway API can remain available with processing/fallback, but end-to-end success depends on providers.
 
 **Interviewer checkpoint:** After capacity, pause: "Is three payment attempts per DAU right, or does most traffic browse with a small paying fraction—and are we a gateway in front of PSPs or the merchant of record?"
+
+## Learning resources
+
+Evidence: [10M-DAU report](https://leetcode.com/discuss/post/8487700) and
+[specific audit](../../14-browser-source-audit.md#9-flight-aggregator-and-10m-dau-payment-gateway)
+establish the prompt, not the assumed TPS. These are **technical learning, not question evidence**:
+
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): replay behavior, including stored failed responses.
+- [Stripe authorization holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): capture windows and provider-supplied expiry.
+- [Stripe search](https://docs.stripe.com/search): why an eventually searchable “not found” cannot prove no charge occurred.
+- [Google SRE alerting on SLOs](https://sre.google/workbook/alerting-on-slos/): separate API availability from payment success and alert on sustained error-budget burn.
 
 ## Spoken close
 

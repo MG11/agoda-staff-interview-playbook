@@ -1,12 +1,107 @@
 # Flight Search Across 20–200 Suppliers
 
-> **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 3 architecture report dated October 8, 2026.
+> **Source:** [LeetCode — Agoda Interview Experience, IC5 Backend Lead](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) — browser-verified Round 3 architecture report posted October 17, 2026, describing September–October interviews.
 
 ## What was asked
 
 Design flight search across 20–200 suppliers with different protocols and SLAs. Suppliers accept route/date/passenger/cabin queries; duplicate flights require cheapest-fare selection. Return early UI results even when some suppliers take minutes, retain data valid for one hour, and explain late results, reconnect/resume, connector failure, and cache outage/recovery.
 
 **Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture); [original-source index](../../sources.md#round-3). Supplier count, slow responses, early results, and one-hour validity are reported. SSE, queues, cache products, and exact search QPS are solution choices, not mandated technologies.
+
+## Beginner guide: a search is a conversation over time
+
+Imagine Maya searches Bangkok → Tokyo for two adults in economy on January 10, 2027.
+SwiftAir returns an offer quickly; BudgetFlights returns the same flight later with
+a cheaper comparable fare; RemoteTravel takes three minutes. Maya should see useful
+choices without waiting three minutes, and should not lose the search on reconnect.
+
+**Actors:** Maya's browser, our search service, supplier connectors, and independent
+flight suppliers. A connector translates our query into one supplier's protocol.
+The suppliers own their offers; our service owns the search session and its history.
+
+**Simple goal:** show the best comparable offers found so far, explain what is still
+missing, and recover the conversation after a disconnect or server failure.
+
+**Scope:** route search, supplier fan-out, offer grouping, incremental delivery, and
+one-hour retention. Ticket issuance, seat inventory, and payment are outside this
+search service; the booking handoff must revalidate the chosen offer.
+
+**Starting point versus assumptions:** the report describes the supplier behavior
+and follow-ups, not a mandatory deployment to repair. The candidate proposed
+gateway/orchestration/cache/SSE ideas. Our durable logs, planner waves, performance
+targets, capacity estimates, and Maya's example are practice choices, not Agoda requirements.
+
+Read this story, then the issues and architecture walkthrough below, then sections
+5–10 for identities and contracts. Read capacity, partitioning, and recovery last.
+The numbered 15-step solution remains the detailed interview answer.
+
+### Small glossary
+
+| Term | Meaning for Maya's search |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Fan-out | Send one route query to many suppliers |
+| Canonical query | A normalized query identity including fare eligibility and filters |
+| Deduplication | Group the same flight without hiding materially different fare terms |
+| SLA / SLO / p95 / p99 | Supplier commitment / our target / latency below which 95% or 99% of calls finish |
+| SSE | Server-Sent Events: a one-way stream of search changes to the browser |
+| Outbox / relay | Durable work saved with the session / worker publishing that work |
+| Idempotency | Replayed supplier work or results do not create duplicate effects |
+| Lease / fencing / CAS | Temporary ownership / rejecting stale owners / conditional version update |
+| Quota / bulkhead / backpressure | Call allowance / isolated pool / slowing intake to match capacity |
+| Snapshot / watermark | Current result view / sequence through which that view is complete |
+| TTL / RPO / RTO | Retention limit / acceptable lost durable work / recovery time |
+
+### Issues explained: why a normal request-response API is not enough
+
+These are risks of candidate designs, not proof that the reported starting system
+contained every defect.
+
+#### Waiting for the slowest supplier
+
+**Meaning:** a synchronous fan-out holds the user's request until every call finishes.
+**Example:** SwiftAir answers in 300 ms but RemoteTravel answers after three minutes.
+**Impact:** Maya sees nothing useful; server connections remain occupied, and a
+browser timeout can discard work that suppliers have already done.
+**Fix:** create a durable search identity, return an initial snapshot, and stream
+sequenced progress while slower tasks continue within explicit lifetimes.
+**Tradeoff:** the browser must handle partial state and reconnect; operators must
+run event retention and recovery instead of one simple request handler.
+
+#### Treating every matching flight as an interchangeable price
+
+**Meaning:** itinerary identity and fare comparability are different questions.
+**Example:** BudgetFlights offers the same flight without baggage, while SwiftAir's
+fare includes baggage and flexible cancellation. A price-only merge hides that.
+**Impact:** “cheapest” misleads Maya, and an early winner may incorrectly suppress a
+later lower comparable fare.
+**Fix:** retain supplier provenance and fare conditions, define comparison groups,
+and emit an upsert when a group's best comparable offer changes.
+**Tradeoff:** richer groups consume storage and make ranking/UX more complicated;
+correctness is more important than making the result count artificially small.
+
+#### Assuming a connected browser owns the work
+
+**Meaning:** an in-memory coordinator or SSE connection is not a recovery record.
+**Example:** the SSE pod dies after result 417; a cheaper result 418 arrives elsewhere.
+**Impact:** restarting the browser may rerun paid calls or miss the cheaper offer.
+**Fix:** keep sessions, tasks, results, and event sequences durably; resume from
+the saved event ID, or send a consistent snapshot plus its watermark when replay
+history is unavailable.
+**Tradeoff:** durable writes add latency and storage; losing a reconstructible
+search may be acceptable under its stated RPO, but silently losing bookings is not.
+
+#### Using cache retention as proof that an offer is current
+
+**Meaning:** keeping a search for one hour does not guarantee every fare is bookable
+for that hour, and replay must not make old results look freshly fetched.
+**Example:** RemoteTravel's late response overwrites a newer shared snapshot, or Maya
+tries to book a fare that the supplier has withdrawn.
+**Impact:** prices go backward in freshness and checkout unexpectedly changes price.
+**Fix:** preserve `as_of` and offer-specific `valid_until`, fence shared-cache writes,
+and reprice at booking with explicit consent to a changed quote.
+**Tradeoff:** checkout needs another supplier call; cache outage recovery must be
+rate-limited rather than spraying new calls across all 200 suppliers.
 
 ## 1. Clarifying questions
 
@@ -110,6 +205,70 @@ flowchart LR
     SSE --> Client
 ```
 
+### Architecture walkthrough: read each arrow as a responsibility
+
+This is a **conceptual HLD**, not an actual deployment diagram. A box can be a module
+or worker pool within one service; the drawing does not prescribe one pod per box.
+Solid arrows mix calls and background consumption, so use the flows below rather
+than assuming all arrows belong to one synchronous request.
+
+- **Client → Gateway/Auth/Quota → Search Session API:** authenticate Maya, authorize
+  session access, and reject excess work before dispatch. The API returns a search
+  ID and a usable view; it does not wait for the slowest supplier.
+- **API → Hot Snapshot Cache:** read a fast, advisory result view. The response comes
+  back against the arrow. Cache/coalescing/leases accelerate work but do not own it.
+- **API → Durable Session:** save query, owner, lifetime, and task outbox together.
+  This is the recovery record for the session, not the supplier's inventory truth.
+- **API → Supplier Planner → Priority Task Log:** planning chooses suppliers/waves;
+  the durable outbox relay bridges session commit to queued tasks. The arrow is
+  not permission to publish tasks before their session exists.
+- **Task Log → Connector Pools → Suppliers:** workers consume durable tasks and make
+  bounded external calls. Separate pools stop one supplier exhausting every thread.
+  Supplier authentication and protocol translation belong here.
+- **Connectors → Durable Result Log:** persist response identity/provenance before
+  acknowledging work; this log permits normalization replay after a worker crash.
+- **Result Log → Normalize/Dedup/Rank → Session:** apply each response idempotently,
+  retaining alternatives and updating the recoverable result state.
+- **Normalizer → Search Event Log → SSE Gateways → Client:** publish ordered changes.
+  State and its event must have a recoverable consistency boundary; an event must
+  not claim an update absent from a reset snapshot. SSE gateways own sockets only.
+
+The diagram omits a cache-refresh arrow for clarity: the cache is rebuilt from
+durable result state with version checks, not written as a competing source of truth.
+The sequence diagram's aggregator-to-SSE shortcut means delivery through the event
+log, not a bypass of event persistence.
+
+#### Numbered happy path
+
+1. Maya submits a complete route query; the API finds reusable eligible cached work.
+2. It commits a session and planned task identities/outbox, then returns `search_id`
+   and any available snapshot with age and completeness.
+3. The relay dispatches supplier tasks; connectors run within per-supplier quotas.
+4. SwiftAir's response is durably recorded, normalized, and added to a fare group.
+5. The session advances its sequence; Maya receives upsert and progress events.
+6. BudgetFlights arrives; the comparable group's cheapest-found offer changes.
+7. The final progress says which suppliers responded or why they are missing.
+
+#### Late updates, reconnect, and leaving the page
+
+1. RemoteTravel may update the retained session after the initial UI deadline.
+2. On reconnect, Maya sends `Last-Event-ID`; retained events resume after that ID.
+3. If history was compacted, read snapshot and watermark atomically, reset the UI,
+   and replay from watermark + 1 so there is no snapshot/stream gap.
+4. Closing the page stops socket delivery, not necessarily valuable shared work.
+   Session expiry ends its own work; shared tasks need ownership/reference checks
+   before cancellation so one browser cannot cancel another's reusable search.
+5. Booking uses the chosen offer's provenance to obtain a new verified quote.
+
+#### Failure recovery and its cost
+
+Unacknowledged tasks/results redeliver with stable identities. Malformed supplier
+payloads are quarantined without blocking other suppliers. Cache loss reads/rebuilds
+from durable records under admission control; queue loss leaves tasks in the outbox
+for later publication. Durable state and events must converge before announcing a
+complete session. The price is extra writes and operational state, justified here
+by minute-late results, resumable delivery, and paid fan-out.
+
 ## 9. Components
 
 - Session API creates durable identity before work: the session row and supplier-task outbox rows commit in one transaction; a relay publishes the tasks, and a repair scanner republishes stale unpublished rows.
@@ -203,6 +362,18 @@ Authorize session ownership; protect negotiated fares and supplier credentials; 
 **Pod failure?** Durable session/task/result ownership, not in-memory coordinator.
 
 **Interviewer checkpoint:** After the API, pause: "At the 2-second deadline, is a `PARTIAL` result with `missing[]` and “from” prices acceptable, with late suppliers streamed over SSE for up to an hour?"
+
+## Learning resources
+
+Question evidence: the [original report](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4)
+and [prompt audit](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture)
+explain which constraints were actually reported.
+The following are **technical learning, not evidence of the interview question**:
+
+- [RFC 9110, partial content](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.7): why partial supplier completeness is response metadata, not HTTP range status `206`.
+- [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/): why many dependencies amplify tail latency and when bounded hedging helps.
+- [Kafka consumer isolation](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): committed log consumption and replay boundaries; Kafka is an option, not a requirement.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): why a paused stale cache owner needs version checks, not only a lock.
 
 ## Spoken close
 

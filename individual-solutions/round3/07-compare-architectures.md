@@ -10,6 +10,96 @@ Compare supplied architectures, explain their pros/cons and suitable use cases, 
 
 **Source boundary:** [Audit of this report's Round 3 prompt](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison); [original-source index](../../sources.md#round-3). The answer below is a reusable evaluation method, not a reconstruction of undisclosed interview diagrams or requirements.
 
+## Beginner guide: compare promises, not the number of boxes
+
+Imagine an interviewer shows two candidate designs and asks Priya which is better.
+She first asks what a user needs and what must never go wrong. A design that returns
+quickly but loses an irreversible action may be worse than a smaller, slower design
+that preserves it. There is no universal “more services is better” rule.
+
+**Actors:** user/client, system owners, external dependencies, background workers,
+and operators. Their actual identities depend on the interviewer-supplied problem.
+**Simple goal:** trace one operation through both designs under the same workload,
+find the first correctness or capacity failure, and propose the smallest safe fix.
+
+**Scope:** evaluation method, ownership, contracts, bottlenecks, failures, and
+reversible migration. We cannot reconstruct the undisclosed diagrams or product.
+No product-specific requirement in an example below is claimed as reported evidence.
+
+**Original versus practice:** the report says architectures were compared and a new
+system designed, but does not publish either. Designs A/B below are representative
+teaching sketches. The booking example and all numbers are explicitly hypothetical.
+Use them to practice the method, not memorize them as the actual interview question.
+
+Read this guide, issue examples, and walkthrough; then apply the 15-step checklist
+to the diagrams actually supplied. Capacity and the worked example demonstrate
+how to justify a recommendation, not a mandatory target architecture.
+
+### Small glossary
+
+| Term | Meaning in a comparison |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Invariant | Business rule that every valid execution must preserve |
+| Critical path | Work the user must wait for before receiving the promised result |
+| Source of truth / projection | Authoritative owner / derived copy for reads |
+| Fan-out / amplification | Downstream work multiplied from one incoming request |
+| Bulkhead / backpressure | Dependency isolation / slowing work to fit safe capacity |
+| Outbox / idempotency | Messages saved with state / safe repetition of one intended action |
+| Shard / hot key | Ownership partition / one disproportionately busy record |
+| Saga / reconciliation | Cross-owner workflow / comparing records to repair disagreement |
+| SLO / error budget | Measurable target / allowed unreliability within that target |
+| RPO / RTO / fencing | Tolerated loss / recovery time / excluding stale writers |
+
+### Issues explained: representative review findings
+
+Each example is **hypothetical**. Ask whether the supplied diagram/implementation
+actually has the condition before declaring it defective.
+
+#### One transaction spans a slow external call
+
+**Meaning:** local locks/connections remain occupied while an independent service works.
+**Example:** the later hypothetical supplier booking holds a DB connection for two seconds.
+**Impact:** at 231 write TPS roughly 462 connections are occupied; unrelated requests
+can fail even though CPU is low. A rollback still cannot undo supplier success.
+**Fix:** persist pending intent with a stable reference, commit, then call through a
+bounded adapter and persist the outcome; return processing when appropriate.
+**Tradeoff:** the user may need polling and repair infrastructure. If synchronous
+latency is mandatory, retain bounded calls without holding transactional locks.
+
+#### A queue is added without a durable publishing boundary
+
+**Meaning:** writing a record and publishing its event are separate operations.
+**Example:** the DB commits a hypothetical order, then the process dies before enqueueing it.
+**Impact:** downstream work never happens; reversing the order instead risks an event
+describing state that never committed.
+**Fix:** use local state plus outbox, a reliable relay, deduplicated consumption, and
+reconciliation for externally visible effects.
+**Tradeoff:** eventual progress, relay lag, and replay procedures are new obligations.
+A queue logo alone proves neither durability nor exactly-once business effects.
+
+#### Every service can mutate the same business record
+
+**Meaning:** ownership exists on slides but not at the write boundary.
+**Example:** in a hypothetical stock system, checkout and admin workers independently
+decrement a shared count with different validation rules.
+**Impact:** one path bypasses the no-negative-stock invariant, and schema changes
+require coordinated deployments despite “independent microservices.”
+**Fix:** assign one transactional owner and make other actors use its guarded commands;
+read replicas/projections serve separate read needs.
+**Tradeoff:** the owner can become hot; partition or modularize by real invariant
+boundaries rather than allowing uncontrolled shared writes for convenience.
+
+#### Calling a derived view strongly consistent
+
+**Meaning:** a cache/index may lag the owning database even if its local reads are fast.
+**Example:** a hypothetical index shows an object available after its owner withdrew it.
+**Impact:** decisions based on the view violate correctness or mislead users.
+**Fix:** state freshness/age, perform invariant-sensitive writes at the authority, and
+define stale-serving/cache-outage behavior independently of write guarantees.
+**Tradeoff:** rechecks add latency and conflicts. Not every browse result needs strong
+consistency; impose it only where the business rule demands it.
+
 ## 1. Clarifying questions
 
 - Business operation, correctness invariant, users, traffic, payload, and growth?
@@ -105,6 +195,73 @@ Score both with evidence:
 | Recovery | Durable state, replay, reconciliation, RPO/RTO? |
 | Operability | Ownership, deployability, observability, backfill? |
 | Security/cost | Trust boundaries, data spread, always-on infrastructure? |
+
+### Architecture walkthrough: how to interrogate the representative sketches
+
+The A/B drawing is a **conceptual comparison**, not the undisclosed interview diagram
+or a deployment plan. There are no literal client nodes in it; begin by adding the
+actual caller and response promise verbally. A solid arrow is a call/access, while
+the dotted event arrow is asynchronous propagation.
+
+**Design A: synchronous/shared**
+
+- **API:** accepts the request and orchestrates whatever must finish before response.
+  Ask which steps are sequential versus parallel; the drawing does not answer that.
+- **API → Shared Service/DB:** reads/writes the business record. The label combines
+  compute/storage for brevity; ask which component enforces the invariant, which
+  pools are shared, and whether external waits hold its connections.
+- **API → External Dependencies:** an external call may determine user-visible success.
+  Ask for timeout, retry identity, status lookup, and degraded behavior. The arrow
+  does not prove an external transaction participates in the DB commit.
+
+**Design B: owned/durable**
+
+- **API → Domain Owner + DB/Outbox:** one owner validates the command and commits state
+  with outgoing work. A combined box can be a module in a monolith plus its tables.
+- **Owner → Queue/Log:** an outbox relay asynchronously publishes committed events.
+  The bus is transport/replay infrastructure, not the authoritative business record.
+- **Queue → Async Consumers/Projections:** workers deduplicate, then update read views
+  or perform noncritical side effects. Ask which consumer effects need their own
+  durable operation identity and whether lag meets the stated freshness target.
+- **Owner → Bounded External Adapter:** isolate external concurrency, timeouts, and
+  provider translation. The drawing does not dictate synchronous versus queued
+  invocation; choose it based on what the response must promise.
+
+**Source of truth:** identify the owning business store in each candidate, then
+identify external truth for any irreversible remote action. An index or queue can
+rebuild derived data but cannot prove a supplier never booked or a bank never charged.
+
+#### Numbered happy-path evaluation
+
+1. Pick one actual use case and name its immutable command identity.
+2. Trace validation and the invariant's commit point in A; state what response means.
+3. Trace the same operation in B, including state/outbox commit before publication.
+4. List everything the user waits for, and separately list background consumers.
+5. Use measured latency/rate to estimate connection, lock, and queue pressure.
+6. Compare outputs under the same target: a durable pending response is not directly
+   equivalent to a fully completed response unless Product permits that difference.
+7. Recommend the simpler candidate that meets those constraints, with minimal fixes.
+
+#### Updates, cancellation, and recovery evaluation
+
+1. Apply an amendment or cancellation to the same business entity; ask who authorizes
+   it and how a delayed old event is prevented from restoring stale state.
+2. If an external effect already happened, identify the explicit compensating action
+   and its limitations. In a hypothetical booking, cancellation may cost a penalty.
+3. Kill the process immediately before/after each commit/send; list durable evidence
+   the next worker uses to distinguish not-sent, unknown, and completed work.
+4. Replay a duplicate event and verify it cannot duplicate an irreversible side effect.
+5. Lose a queue/cache/region and state RPO/RTO by data class, not one label for all boxes.
+
+#### Tradeoff and failure-recovery conclusion
+
+For the hypothetical booking worked example, a lost response means query the saved
+supplier reference before resending; an outbox crash delays progress but does not
+lose the pending record. A region failover must fence old owners. B improves this
+recovery story at the cost of pending UX, timers, queues, and on-call complexity.
+A is still valid when dependencies are fast/bounded and durable identity/ownership
+already exist. Do not assign arbitrary scores: cite the workload, observed failure
+behavior, and business requirement that make each score defensible.
 
 ## 9. Component reasoning
 
@@ -208,6 +365,18 @@ Test the invariant, duplicate/reorder, timeout ambiguity, overload, queue/cache 
 **How migrate?** Strangler path, shadow reads/writes only where safe (never shadow writes to real suppliers), backfill from a snapshot plus its commit-ordered CDC position (never an insert-time sequence), compare, cut over, rollback.
 
 **Interviewer checkpoint:** After restating each design's invariant and tracing one failure, pause: "Should correctness under timeout and retry outrank latency and cost when I rank these designs, and is either design's database or supplier integration fixed?"
+
+## Learning resources
+
+Evidence: [original architecture-comparison report](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda)
+and [specific audit](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison)
+explain why the actual product/diagrams cannot be reconstructed.
+These are **technical learning, not evidence of the undisclosed designs**:
+
+- [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html): evaluate the DB-to-event boundary rather than merely presence of a queue.
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): distinguish compensation from local rollback.
+- [Google SRE handling overload](https://sre.google/sre-book/handling-overload/): compare admission, saturation, and graceful degradation.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): review safe/idempotent HTTP semantics without confusing method names with business-effect guarantees.
 
 ## Spoken close
 

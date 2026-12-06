@@ -8,6 +8,91 @@ Design a concert-booking system resembling a flash sale. Discuss bottlenecks, ar
 
 **Source boundary:** [Audit of this report's architecture-round prompt](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale); [original-source index](../../sources.md#round-3). No traffic count or hold duration was stated. The waiting room, inventory model, payment ordering, and numerical estimates below are proposed practice decisions.
 
+## Beginner guide: the queue protects the sale, not just the website
+
+Imagine the fictional Aurora concert opens at noon. Jae joins before launch and
+five million other fans arrive nearly together for 100,000 tickets. Even if every
+fan can load the page, only a controlled number should attempt inventory writes.
+
+**Actors:** fans, organizer/Product, bot-defense team, waiting room/admission,
+inventory owner, payment provider, ticket workers, and sale operators.
+**Simple goal:** preserve scarce-ticket correctness and an auditable access policy
+while the demand burst is far larger than the number of possible winners.
+
+**Scope:** launch overload, fairness, approximate status, holds/payment, operational
+pause/resume, recovery, and telemetry. Resale, artist management, and a full entry
+scanning system are excluded unless asked. This variant emphasizes sale operation,
+not just the generic ticket database.
+
+**Original versus practice:** concert/flash-sale architecture and bottleneck discussion
+are reported, but no starting diagram, traffic number, or hold duration is disclosed.
+Aurora, the five-million burst, queue algorithm, and admission rate are practice
+assumptions. Do not present them as Agoda's actual scale or queue policy.
+
+Read this guide, the issue stories, and HLD walkthrough first. Then study capacity
+and status broadcast together; read inventory/payment state and game-day tests last.
+The 15 numbered sections retain the detailed design and all assumption labels.
+
+### Small glossary
+
+| Term | Meaning during Aurora's launch |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Pre-queue / waiting room | Pre-sale ranking / buffer before checkout admission |
+| Rank / admitted cursor / epoch | Queue position identity / admitted boundary / sale-generation identity |
+| Headroom | Capacity minus sold tickets and currently active holds |
+| Admission token / nonce | Bounded permission to try buying / one-use identity |
+| GA / shard | Quantity-based standing inventory / disjoint ownership partition |
+| Hold / capture | Temporary inventory claim / collection of authorized money |
+| Fencing / idempotency | Rejecting stale owners / safe repeat of one operation |
+| CDN / coalescing | Edge-cached reads / sharing identical origin work |
+| SLO / p99 / RPO / RTO | Target / tail latency / tolerated loss / recovery time |
+
+### Issues explained: a fair queue can still fail if the sale path is wrong
+
+These are implementation risks to evaluate, not source-disclosed defects.
+
+#### Waiting-room polling becomes the next overload
+
+**Meaning:** placing buyers in a queue does not help if each status poll hits origin.
+**Example:** five million fans poll every five seconds: one million requests/sec.
+**Impact:** queue APIs and data stores fail before inventory admission even begins.
+**Fix:** publish a small CDN-cached event admission cursor; signed ranks let clients
+estimate their position locally. Protect personalized token issuance separately.
+**Tradeoff:** estimates are approximate and edge content lags briefly. Personalized
+queue data must not leak through a shared CDN cache.
+
+#### Confusing “all held” with “all sold”
+
+**Meaning:** a temporary reservation can expire or its payment can fail.
+**Example:** 100,000 tickets become held in about 50 seconds, but many buyers abandon.
+**Impact:** declaring final sold-out strands fans who could buy reopened inventory;
+continuing admission floods the hold path when nothing is currently claimable.
+**Fix:** pause admission at zero headroom, broadcast “none now, may reopen,” and resume
+on safe hold release; announce final sold-out only when sold equals capacity.
+**Tradeoff:** the sale needs continuous state feedback and careful messaging rather
+than a single queue-drain timer or cached boolean.
+
+#### Scaling compute after the burst has already arrived
+
+**Meaning:** autoscaling and database provisioning are slower than a synchronized launch.
+**Example:** most fans arrive in 60 seconds while new workers take minutes to start.
+**Impact:** saturated pools, retries, and failed confirmations occur before scale-up.
+**Fix:** pre-scale/warm CDN, queues, pools, and quotas; meter admissions by DB/payment
+health and reserve confirmation/reconciliation capacity ahead of new browsing.
+**Tradeoff:** idle launch capacity costs money. The documented GMV comparison explains
+why a short period of headroom is preferable to a failed sale.
+
+#### Losing fairness state or changing rank during failover
+
+**Meaning:** fairness is durable algorithm state, not merely calling a queue FIFO.
+**Example:** a restart assigns new random ranks or accepts old replayed admission tokens.
+**Impact:** bots get extra opportunities and fans cannot audit whether ordering was honored.
+**Fix:** persist immutable entry rank/seed and epochs, bind tokens to account/event/nonce,
+and fence promotion; record policy decisions and retain appeal/accessibility paths.
+**Tradeoff:** durable queue state and risk controls add complexity and identity friction.
+Random pre-queue versus FIFO is a published product choice, not a universal fairness law.
+
 ## 1. Clarifying questions
 
 - Assigned seats, GA, or both?
@@ -116,6 +201,69 @@ flowchart LR
     Control[Operator Control Plane] --> Admit
 ```
 
+### Architecture walkthrough: the admission loop and the purchase loop
+
+This is a **conceptual HLD**, not an actual on-sale deployment. Solid arrows show
+calls/access; dotted DB events are background facts. The operator branch controls
+intake, not a back door for editing sold seats.
+
+- **User → CDN:** serve event content, seat geometry, and public cached status.
+  A cached cursor may estimate admission but cannot authorize a hold by itself.
+- **User → WAF/Bot/Device Signals:** filter obvious abuse before expensive queue state.
+  Challenges and identity signals inform risk; they are not inventory authority.
+- **Edge → Pre-Queue/Waiting Room:** assign/persist queue identity and policy rank.
+  This store owns admission ordering, not ticket capacity.
+- **Queue → Admission Controller:** examine eligible entries and issue bounded tokens
+  at a rate based on downstream health and remaining headroom.
+- **Admission → Booking API:** fans present tokens on booking requests. The API validates
+  event/account/epoch/expiry/nonce and cannot trust rank alone.
+- **Booking → Advisory Availability:** read approximate seats/sections; it is display
+  state and can lag a transaction.
+- **Booking → Inventory Owner → Event Shards + Outbox:** atomically claim capacity and
+  account allowance under one section/event owner. This is inventory truth.
+- **Booking → Payment Workflow:** execute durable authorize/capture/confirmation outside
+  DB locks. Its PSP calls/status recovery are detailed in the sequence diagram.
+- **DB → Event Bus → Ticket/Notification:** committed confirmed facts issue tickets;
+  availability/status refresh is another derived consumer even if not drawn.
+- **Operator Control Plane → Admission:** versioned controls reduce/pause/resume intake.
+  Health and headroom feedback logically feed this loop though arrows are omitted.
+
+Payment operation records and expiry/reconciliation workers are compressed into
+the workflow/inventory responsibilities, not omitted correctness requirements.
+Queue ordering is strong per policy/event epoch; public estimates can be eventual.
+
+#### Numbered happy path
+
+1. Jae loads warmed static content and joins the durable pre-queue.
+2. At launch the published policy orders eligible entries; late arrivals follow it.
+3. Admission checks capacity/health and issues Jae a valid bounded token.
+4. The booking API verifies it; inventory conditionally creates his owned hold.
+5. Payment-pending records a deadline that ordinary expiry cannot override.
+6. Authorize/capture succeeds; inventory commits sold and the order becomes confirmed.
+7. Outbox facts issue tickets and refresh advisory availability/headroom.
+8. Admission slows or pauses as headroom shrinks; status reaches the rest of the queue
+   through CDN broadcast rather than millions of origin queries.
+
+#### Abandonment, cancellation, and reopening
+
+1. A safely expired unpaid hold releases its owned capacity with a version check.
+2. A definite payment failure voids any authorization and releases the hold.
+3. Unknown capture retains the hold for reconciliation; it is not “free” capacity.
+4. Reopened headroom resumes paused admission while fans see “may reopen” status.
+5. Post-confirmation cancellation follows refund/resale policy; only an authorized
+   inventory transition returns the ticket to sale.
+6. An operator pause does not cancel already-confirmed purchases or halt payment repair.
+
+#### Recovery and tradeoffs
+
+Queue restart preserves rank and epoch; token replay is rejected on redemption.
+Inventory failover fences the old owner while admission pauses. Payment ambiguity
+is resolved by provider identity before release. Cache loss rebuilds derived views
+under request coalescing and admission limits, not unrestricted DB reads.
+The controller must react conservatively to stale health; oscillating admission
+would worsen overload. Dynamic admission and audit improve sale resilience at the
+cost of a real control plane, rehearsed runbooks, and clear operator decision rights.
+
 ## 9. Components
 
 - CDN serves immutable event content.
@@ -219,6 +367,18 @@ Decision rights: Product owns queue policy, sold-out/may-reopen messaging, and, 
 **What if Redis loses availability?** Rebuild advisory view; authoritative inventory remains intact.
 
 **Interviewer checkpoint:** After capacity, pause: "With ~50 s to sell out and ~42 min to drain the queue, may I broadcast availability status early and pause—not stop—admission when sellable inventory reaches zero?"
+
+## Learning resources
+
+Evidence: [concert flash-sale report](https://leetcode.com/discuss/interview-experience/7082771)
+and [architecture-round audit](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale)
+state the focus without numeric traffic constraints.
+These are **technical learning, not evidence of Aurora or a specific queue policy**:
+
+- [Google SRE handling overload](https://sre.google/sre-book/handling-overload/): admission/load shedding and why retries can amplify a burst.
+- [Google SRE alerting on SLOs](https://sre.google/workbook/alerting-on-slos/): measurable health signals and error-budget alerts during a sale.
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): short inventory transactions and contention limits.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): separate authorization/capture and safe hold lifetimes.
 
 ## Spoken close
 

@@ -8,6 +8,96 @@ Design a distributed key-value store and discuss CAP, eventual consistency, and 
 
 **Source boundary:** [Audit of this specific 2021 report](../../14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow); [original-source index](../../sources.md#round-3). This was a Software Engineer Round 3 report, not a current Staff-specific prompt. The Dynamo-style design, consensus option, and numeric scale below are practice choices.
 
+## Beginner guide: copies are useful only when their promises are clear
+
+Imagine fictional TravelPrefs stores `traveler:mina:preferences` on replicas A, B,
+and C. Mina changes her preferred language while another device changes her seat
+preference during a network partition. The store must define whether both versions
+survive, who merges them, and what a successful write acknowledgment guarantees.
+
+**Actors:** application clients, coordinator/smart client, partition metadata,
+replica storage nodes, and repair operators.
+**Simple goal:** locate a key's replicas, durably read/write it under a documented
+consistency level, and recover divergence without silently deleting valid versions.
+
+**Scope:** single-key GET/PUT/DELETE, routing, durability, replication, repair, and
+rebalancing. General SQL, cross-key transactions, and booking/payment correctness
+are not automatic features of an AP store. Strict CAS is a separate CP mode.
+
+**Original versus practice:** the 2021 Software Engineer Round 3 report names CAP,
+eventual consistency, and key-range routing, but no initial diagram or PB/TPS scale.
+TravelPrefs and the Dynamo-style/consensus alternatives are teaching choices.
+This is not evidence of a current Staff-specific prompt or Agoda's storage system.
+
+Read this guide and issue stories, then the HLD walkthrough and causal-context API.
+Read WAL/tombstone rules before capacity and multi-region tradeoffs. The existing
+15-step solution supplies the precise AP/CP distinctions and numeric assumptions.
+
+### Small glossary
+
+| Term | Meaning for TravelPrefs |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Coordinator / partition map | Request router / mapping keys or ranges to replica owners |
+| N / R / W | Replica count / read responses required / durable write acknowledgments required |
+| AP / CP / CAP | Availability-first / consistency-first during partition / tradeoff under network partition |
+| Causal context / sibling | Which versions a write supersedes / concurrent version not safely superseded |
+| LWW / CRDT | Timestamp-selected winner / a data type whose concurrent updates can merge by defined rules |
+| Version vector / HLC | Causal version metadata / hybrid logical clock combining physical and logical time |
+| CAS / linearizable | Compare-and-set / operation appears to occur atomically in real-time order |
+| WAL / fsync | Write-ahead log / flush records to durable storage before acknowledging |
+| LSM / SSTable / compaction | Write-oriented storage structure / immutable sorted file / merging files |
+| Tombstone / repair / hint | Delete marker / replica convergence / saved missed delivery |
+| Epoch / consensus | Configuration generation / majority agreement on metadata or ordered operations |
+| RPO / RTO / p99 | Tolerated data loss / recovery time / tail-latency percentile |
+
+### Issues explained: “three copies” is not a consistency specification
+
+These are risks of proposed protocols, not disclosed defects in an original system.
+
+#### Claiming quorum arithmetic gives strict CAS
+
+**Meaning:** overlap of replica sets is not one serial decision maker for concurrent writes.
+**Example:** two devices read the same version and concurrently update different replicas.
+**Impact:** both updates may be accepted; `R+W>N` alone does not promise that one
+strict compare-and-set wins or that every read reflects real-time ordering.
+**Fix:** AP returns causal contexts/siblings with explicit merge rules; strict CAS
+uses a separate consensus-backed keyspace and linearizable read/write protocol.
+**Tradeoff:** CP rejects minority writes during partition; AP preserves availability
+only under its selected level/topology and may require application conflict handling.
+
+#### Overwriting concurrent values with whichever clock is larger
+
+**Meaning:** last-write-wins uses timestamp ordering, not knowledge of which change
+actually superseded another.
+**Example:** a skewed device timestamp erases Mina's valid seat-preference update.
+**Impact:** the store converges but loses information; “eventually consistent” does
+not imply the surviving value is the intended merge.
+**Fix:** default to causal context and siblings; merge explicitly or use a suitable
+CRDT. Offer LWW only for keyspaces that accept its loss/clock semantics.
+**Tradeoff:** siblings cost bytes and client complexity. A CRDT fits mergeable types,
+not arbitrary invariants such as selling the last seat once.
+
+#### Acknowledging writes before durable flush
+
+**Meaning:** a memory/page-cache acknowledgment can disappear in correlated crashes.
+**Example:** A and B acknowledge Mina, then power loss occurs before either WAL syncs.
+**Impact:** the advertised successful write is lost despite two acknowledgments.
+**Fix:** define durability per acknowledgment; wait for required replicas' WAL fsync,
+using bounded group commit to amortize cost.
+**Tradeoff:** storage latency enters write latency. If an asynchronous durability
+mode is allowed, disclose its loss window rather than calling it zero-RPO.
+
+#### Purging a delete marker while an old replica is absent
+
+**Meaning:** a physical deletion leaves no evidence to reject an older live value.
+**Example:** C misses Mina's delete, stays offline past tombstone GC, then rejoins.
+**Impact:** repair can resurrect deleted preferences as if they were current.
+**Fix:** retain tombstones through repair safety, track repair age, and fence/rebuild
+nodes absent beyond the safe window before admitting their old data.
+**Tradeoff:** tombstones add read/storage/compaction cost; bounding offline time and
+repair completion is part of correctness, not optional background housekeeping.
+
 ## 1. Clarifying questions
 
 - `GET/PUT/DELETE` only, or TTL, scan, CAS, and watch?
@@ -118,6 +208,67 @@ flowchart LR
     Meta[Consensus Metadata] --> Ring
 ```
 
+### Architecture walkthrough: routing metadata and value data are different
+
+This is a **conceptual AP data path**, not a deployment inventory; the CP alternative
+needs a per-range consensus protocol not drawn here. Solid arrows show queries,
+replica requests, or repair actions; they are not all synchronous client steps.
+
+- **Client → Coordinator/Smart Client:** send key, operation/context, and consistency.
+  A smart client can perform routing itself; this need not be a central bottleneck.
+- **Coordinator → Partition Map:** obtain current replica owners and epoch for the
+  key/range. The map answers “where,” not “which preference value is correct.”
+- **Consensus Metadata → Partition Map:** publish agreed membership/range ownership.
+  Consensus here protects configuration; it does not make AP values linearizable.
+- **Coordinator → Replica A/B/C:** send parallel data operations to selected owners.
+  Wait for the requested acknowledgment/read level, not necessarily all responses.
+- **Each Replica → WAL + LSM:** durably log writes before acknowledgment, maintain
+  memtables and immutable files, and read versioned values/tombstones using indexes.
+- **Anti-Entropy/Repair → A/B/C:** compare ranges/checksums/version knowledge and send
+  missing versions/tombstones. This is background convergence, not a client prerequisite.
+
+**Source of truth:** AP truth is the retained non-dominated version set across
+replicas under the protocol; there is no single always-authoritative latest node.
+The client merges concurrent siblings with context. In CP mode, the committed
+consensus log defines ordered state; its metadata and data consensus are distinct.
+Hints and caches accelerate recovery/reads but cannot replace retained versions.
+
+#### Numbered happy write/read
+
+1. Mina supplies key/value and the context returned from her prior read.
+2. Coordinator resolves the key to topology-aware A/B/C using a current map epoch.
+3. It sends the same request identity and version information to replicas in parallel.
+4. Each required replica appends and fsyncs WAL before acknowledging.
+5. With W=2, two durable acknowledgments permit success; C may catch up later.
+6. A read collects its selected R responses and removes causally dominated versions.
+7. Concurrent siblings return together with combined context; Mina's application
+   merges them and writes a new value covering exactly that context.
+8. Read repair/hints/anti-entropy converge lagging replicas without inventing an
+   arbitrary winner for concurrent versions.
+
+#### Update, delete, and rebalancing
+
+1. A context-bearing update supersedes covered versions; missing context can create
+   a sibling rather than silently overwriting an unseen change.
+2. Delete writes a versioned tombstone using the same context/consistency semantics.
+   Concurrent uncovered writes may survive according to the documented merge policy.
+3. TTL expiry needs equivalent safe deletion semantics; negative caches must not
+   resurrect live data or conceal concurrent versions.
+4. Range movement streams data while preserving writes and versions, then switches
+   ownership under an agreed epoch only after the new owner is sufficiently caught up.
+5. Purge tombstones only under repair safety; rebuild dangerously stale returning nodes.
+
+#### Failure recovery and tradeoffs
+
+Coordinator crash leaves client ambiguity, so retry with the same request identity
+and context; replicas must preserve that request's version identity rather than
+creating a new sibling for each resend. Node loss proceeds only if the selected
+consistency level can be met. Hints are bounded; overdue divergence requires repair.
+Checksums detect corruption for quarantine/rebuild. Rebalance and compaction use
+bandwidth limits so recovery does not destroy foreground p99. AP values may conflict
+during partitions; CP minority requests fail. These are explicit per-keyspace
+promises, not one universal “high availability and strong consistency” slogan.
+
 ## 9. Components
 
 - Consistent hashing/range partition map with virtual nodes or tablets.
@@ -200,6 +351,17 @@ Jepsen-style partitions, duplicate/reordered messages, crash after WAL, clock sk
 **Linearizable reads in the CP keyspace?** ReadIndex: the leader records its commit index, confirms its term with a heartbeat quorum, and serves once `lastApplied ≥ readIndex`; lease reads skip that round trip but need bounded clock drift (Ongaro's 2014 Raft dissertation, ch. 6). Leaderless `R + W > N` is not linearizable (sloppy quorums, LWW clock skew, partial writes); it needs strict quorums plus ABD-style write-back, and even then gives no CAS, which requires consensus.
 
 **Interviewer checkpoint:** After the API, pause: "Can clients merge siblings and pass `context` back on writes, or do some keys need strict `if_version` CAS on the consensus-backed keyspace?"
+
+## Learning resources
+
+Evidence: [2021 original report](https://leetcode.com/discuss/interview-experience/1633238/agoda-software-engineer-bangkok-thailand-december-2021-offer)
+and [round-placement audit](../../14-browser-source-audit.md#19-distributed-key-value-store-and-movie-seat-flow).
+These are **technical learning, not evidence of a deployed Agoda store**:
+
+- [Dynamo paper](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf): causal context, siblings, partitioning, hinted handoff, and repair.
+- [Ongaro's Raft dissertation](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf): consensus membership and linearizable reads for the CP option.
+- [Cassandra storage configuration](https://github.com/apache/cassandra/blob/trunk/conf/cassandra.yaml): how acknowledgment/commit-log sync policy changes durability.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): rejecting stale ownership rather than relying on a timeout alone.
 
 ## Spoken close
 

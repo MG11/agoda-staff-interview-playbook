@@ -8,6 +8,34 @@ Track product prices across retailers over time, show historical trends, and ale
 
 **Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#7-price-tracking); [original-source index](../../sources.md#round-2). Polling frequency, product/user counts, and exact alert semantics were not stated; the solution chooses them as practice assumptions.
 
+## Beginner guide: Dev wants an alert for one exact camera
+
+Dev tracks a black 128-GB camera bundle and asks for an alert below 500 USD including
+mandatory shipping/fees. Shop A drops its comparable total to 480; Shop B lists a
+different bundle at 450. The platform must not treat Shop B's product as the same item.
+
+**Actors:** Dev, retailer sources, scheduler/connector workers, entity resolver,
+current/history stores, alert evaluator, and notification delivery provider.
+**Scope:** collect comparable prices over time, show history, and deliver meaningful alerts.
+**Excluded:** retailer checkout, guaranteed purchase inventory, and a mandated polling interval.
+The source specifies history/drop alerts, not an initial design or scale.
+Hourly refresh, 10M listings, hysteresis percentages, and storage choices below are practice assumptions.
+
+**Simple goal:** preserve what was observed and notify Dev once for a real comparable drop.
+Read the explained risks and section 8 walkthrough; then the alert state/index model,
+history storage, and failure tests. Do not confuse a current view with the historical evidence.
+
+| Term | Meaning for Dev |
+| --- | --- |
+| Canonical product / variant | Shared product identity / exact model, size, color, bundle |
+| Observation / provenance | A price seen at a time / retailer and source that produced it |
+| Projection / late event | Derived current view / observation arriving after a newer one |
+| Threshold crossing / hysteresis | Price enters Dev's alert range / buffer before re-arming |
+| CAS / outbox | Atomic conditional alert transition / durable pending delivery |
+| Trigger version / dedupe | Identity of one alert episode / suppress its duplicate processing |
+| Time-series / aggregate | Dated observations / coarser summary for chart reads |
+| Politeness / DLQ | Respect source access/load limits / quarantine for broken payloads |
+
 ## 1. Clarifying questions
 
 - Product types: retail products, hotels, flights, or generic?
@@ -82,6 +110,65 @@ Response includes terms, availability, observed age, source, and normalization/F
 - Alert-match index over ARMED alerts only: `(product_id, currency, threshold_minor)` (B-tree or per-product sorted set). A new best comparable price `p` (per currency) range-scans `threshold_minor >= p`, returning exactly the alerts it newly satisfies in O(log n + k). Triggering moves the entry to a mirror index keyed by re-arm level (threshold plus hysteresis), which a price rise range-scans (`rearm_level <= p`) to re-arm (`TRIGGERED→ARMED`).
 - Partition history by date plus listing/product hash.
 
+## Explained issues: a price drop must mean the same product became cheaper
+
+### Wrong product matching produces a convincing false bargain
+
+**Meaning:** price comparison requires equal variants and commercial terms.
+**Example:** Shop B's 450 price is for a smaller camera bundle without shipping.
+**Impact:** Dev receives a false drop alert and the historical graph joins unrelated products.
+**Fix:** deterministic identifiers first, then normalized variant/terms with confidence;
+retain provenance, matching version, and reversible remapping.
+**Trade-off:** stricter matching reduces coverage; uncertain matches should be visibly separate
+or reviewed, not silently merged to make a fuller comparison page.
+
+### Late data belongs in history but may not belong in "current"
+
+**Meaning:** arrival order differs from observation order.
+**Example:** Shop A's 09:00 price 520 arrives after its 10:00 price 480.
+**Impact:** blindly overwriting current creates a fake increase, re-arms Dev, then duplicates an alert.
+**Fix:** append valid history while current projection conditionally accepts newer source
+versions/times; dedupe repeat observations and define equal-time conflict handling.
+**Trade-off:** old corrections still matter historically and require explicit corrected records;
+do not discard all late data or let uncertain timestamps decide silently.
+
+### Repeated "below threshold" is not repeated new value
+
+**Meaning:** an alert episode is a state transition, not every observation below 500.
+**Example:** 480 is observed every hour; a stateless evaluator sends Dev twenty-four messages.
+**Impact:** notification spam and loss of trust.
+**Fix:** CAS `ARMED→TRIGGERED` plus one delivery outbox row in the same transaction;
+re-arm only after approved hysteresis/cooldown, with a new trigger version.
+**Trade-off:** a later smaller drop may not notify until the chosen re-arm rule permits it;
+define "every new low" separately if that is the product requirement.
+
+### An ingestion error can become a mass-alert incident
+
+**Meaning:** malformed/missing data is not a legitimate low or high price.
+**Example:** a parser interprets an unavailable price as zero on a product with one million alerts.
+**Impact:** a huge false notification wave and unusable history.
+**Fix:** typed missing/unavailable states, anomaly bounds, confirmation refetch before
+mass fan-out, connector kill switch, and quarantine with raw reference.
+**Trade-off:** confirmation delays real alerts and spends fetch budget; prioritize it when blast radius is high.
+
+### Alert triggering and delivery are different successes
+
+**Meaning:** changing state does not ensure the message left the process.
+**Example:** Dev's alert commits TRIGGERED, then the worker dies before enqueueing email.
+**Impact:** permanently missed notification if no durable delivery record exists.
+**Fix:** atomic trigger plus outbox, relay/retry, and provider-side dedupe where available.
+**Trade-off:** exactly-once physical email is not guaranteed merely by queue dedupe;
+an unknown provider send outcome still needs policy/reconciliation.
+
+### More polling is not always feasible or allowed
+
+**Meaning:** freshness competes with vendor cost, access terms, and host capacity.
+**Example:** refreshing every listing hourly overloads a retailer's permitted rate.
+**Impact:** throttling blocks even near-threshold products and breaks the freshness promise.
+**Fix:** prefer official feeds/APIs, obey page access policy, prioritize volatility and ARMED demand,
+and show observation age when backlog/outage occurs.
+**Trade-off:** cold products may be less fresh; never present an assumed schedule as a source requirement.
+
 ## 8. Architecture
 
 ```mermaid
@@ -98,6 +185,59 @@ flowchart LR
     API --> Current
     API --> History
 ```
+
+### Architecture walkthrough: one observation feeds three different consumers
+
+This conceptual HLD is not a mandated deployment.
+Fetch/normalization/projection/alert work is asynchronous relative to Dev reading the API.
+The stream's arrows indicate data consumption, not one transaction spanning all stores.
+
+| Component / arrow | Responsibility |
+| --- | --- |
+| Scheduler → Fetch Tasks | Decide permitted vendor/listing refresh work and priority |
+| Tasks → Vendor Connectors | Execute bounded source access with vendor-specific auth/protocol/failure rules |
+| Connectors → Raw Payloads | Keep immutable evidence for parser fixes and replay |
+| Raw → Normalize/Entity Resolution | Extract amounts/terms and map to exact product/variant identities |
+| Normalize → Observation Stream | Publish versioned observations with time, source, and logic version |
+| Stream → Current Offers | Maintain latest comparable offers, rejecting older replacements |
+| Stream → History Store | Preserve valid observations and correction records for trends |
+| Stream → Alert Evaluator | Evaluate only qualifying current-price transitions, not every old arrival |
+| Evaluator → Notification Queue | Relay atomic trigger/delivery outbox records for retryable delivery |
+| API → Current / History | Read already-built current pages and dated/aggregated history |
+
+Retailers own their actual offers. Raw observations/history preserve what the platform saw.
+Current is derived; alert state/outbox are authoritative for Dev's notification episode.
+The notification consumer/provider and user alert-write API are not drawn; they still require
+ownership checks, durable delivery tracking, and user preferences.
+
+**Happy path:**
+
+1. Dev creates an owned alert for the exact variant, comparable currency, and 500 threshold.
+2. Scheduler queues Shop A's listing; the connector fetches under its access budget.
+3. Raw response is saved, then normalized into a versioned 480-total observation.
+4. Current projection conditionally applies it; History retains the observation.
+5. Alert evaluation considers the accepted current comparable best price,
+   range-scans qualifying ARMED thresholds, and claims Dev's transition.
+6. One transaction increments trigger version, changes state, and inserts the delivery outbox.
+7. Relay sends to the queue; a consumer delivers with `(alert_id, trigger_version)` identity.
+8. Dev reads current offers and history through the API without issuing retailer calls.
+
+**Updates/cancellation:** a later price rise re-arms only under the chosen hysteresis/cooldown rule.
+Deleting an alert must be authorized and stop future triggers; queued deliveries re-check the
+applicable cancellation/preference policy. Already sent messages cannot be recalled.
+Corrections append audit history and repair current/aggregates with version-aware replay.
+
+**Failure recovery:** duplicate stream events do not duplicate trigger transitions/outbox rows.
+Late observations remain in history but cannot overwrite current indiscriminately.
+Queue outage accumulates durable pending deliveries; malformed prices are quarantined.
+For a hot product, page qualifying alerts into bounded asynchronous batches and rate-limit channels.
+Source outage leaves last observation visible as stale, not a fabricated price change.
+
+**Trade-offs:** multiple projections improve read/alert performance but can lag independently.
+A stream event is not proof current has accepted it: consumers must share equivalent version
+eligibility or consume accepted-current changes. History storage/aggregation saves chart cost,
+but preserve raw granularity where audit/correction policy requires it.
+Physical notification delivery remains provider-dependent even with idempotent local triggering.
 
 ## 9. Components
 
@@ -172,6 +312,17 @@ Test duplicate/late observations, variant mismatches, vendor outage, FX failure,
 **How avoid noisy alerts?** One `ARMED→TRIGGERED` transition per crossing, re-arm only after hysteresis (2–5% above threshold) or cooldown, meaningful delta, availability confirmation.
 
 **Interviewer checkpoint:** After the alert model, pause: "Should an alert fire once per threshold crossing and re-arm only after the price recovers 2–5% above it, or notify on every new low?"
+
+## Learning resources
+
+Question evidence: [original prompt](https://www.hellointerview.com/community/questions/product-price-tracker/cmpele7t907y00ead5ml3e2qc?company=Agoda)
+and [specific audit](../../14-browser-source-audit.md#7-price-tracking).
+**Technical learning, not question evidence:**
+
+- [Transactional Outbox](https://microservices.io/patterns/data/transactional-outbox.html): learn atomic alert transition plus durable delivery intent.
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): understand concurrent trigger/re-arm/cancellation coordination.
+- [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309): understand robots access rules when permitted page fetching replaces official APIs.
+- [Kafka consumer configuration](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): learn stream-consumer visibility; it does not make email delivery exactly once.
 
 ## Spoken close
 

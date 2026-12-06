@@ -8,6 +8,35 @@ Given a product ID, fetch and aggregate product information from 100+ vendors. T
 
 **Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#10-product-data-aggregator); [original-source index](../../sources.md#round-2). The vendor count and hourly expiry are stated. Scheduled ingestion, entity matching, storage choices, and traffic estimates below are proposed design decisions.
 
+## Beginner guide: Lin opens one product, not 100 vendor connections
+
+Lin requests headphones P10. More than 100 vendors may describe P10 with different IDs,
+names, colors, prices, and update times. Lin should receive an already prepared comparison,
+not wait for every vendor to answer live.
+
+**Actors:** Lin/client, Product API, scheduler, connector workers, vendor sources,
+normalizer/entity resolver, projection/index consumers, and connector owners.
+**Scope:** collect product data from 100+ vendors and serve it with hourly expiry.
+**Excluded:** checkout, storing payment data, and assuming unrestricted scraping access.
+The source specifies the count/expiry, not an initial HLD, feed format, listing volume, or refresh algorithm.
+Scheduled collection, matching rules, stored history, and costs below are proposed choices.
+Clarify whether hourly expiry forbids all stale serving or permits explicitly labeled fallback.
+
+**Simple goal:** one trustworthy product comparison whose sources and age are visible.
+Read the explained risks and section 8 walkthrough; then data identity/validators and fetch policy.
+Capacity/cost examples show why feed/bulk access can be necessary, not just a faster implementation.
+
+| Term | Meaning for P10 |
+| --- | --- |
+| GTIN/UPC / variant | Global product identifier / exact color/model/bundle |
+| Entity resolution / confidence | Match vendor listing to P10 / certainty of that match |
+| Raw payload / projection | Original vendor response / normalized current serving copy |
+| ETag / conditional GET / `304` | Source validator / check if changed / unchanged response without a body |
+| `fresh_until` / `last_verified_at` | Validity boundary / time source successfully verified unchanged or new data |
+| Politeness / robots.txt | Bounded permitted source access / crawler access rules |
+| Stream / DLQ | Retained observation transport / quarantine for unprocessable data |
+| Replay / connector version | Reprocess saved evidence / exact parser/protocol implementation identity |
+
 ## 1. Clarifying questions
 
 - Product identifier quality: GTIN/UPC/ISBN or merchant-specific?
@@ -82,6 +111,67 @@ Return vendor/source, observed age, match confidence, normalized fields, and sta
 - Search index for discovery.
 - Index `(product_id, variant_key, normalized_price)`, `(vendor_id, next_refresh_at)`, and source identity for dedup.
 
+## Explained issues: collection is a pipeline, not a giant live request
+
+### User-time fan-out inherits 100+ failure opportunities
+
+**Meaning:** fetching every vendor during Lin's GET couples response time to external systems.
+**Example:** one slow retailer holds an otherwise useful headphone comparison open.
+**Impact:** tail latency, per-read costs, and overloaded connector pools.
+**Fix:** scheduled/demand-aware ingestion into a current projection;
+use bounded refresh requests for missing/stale coverage rather than unrestricted live fan-out.
+**Trade-off:** prepared data has lag and needs age/coverage labels; a hard hourly contract may
+require rejecting expired entries while refresh continues.
+
+### An hourly timer can create an hourly outage
+
+**Meaning:** aligned expiry makes millions of listings due at once.
+**Example:** every vendor/listing refreshes at 11:00 and exhausts source quotas.
+**Impact:** backlog makes the very one-hour freshness target impossible.
+**Fix:** spread refresh-ahead scheduling, coalesce duplicate tasks, prioritize demand,
+and certify feed/bulk capacity where per-host limits cannot cover the listing count.
+**Trade-off:** some long-tail refresh goals may need renegotiation; jitter must not extend
+the fixed business validity boundary.
+
+### An unchanged response saves bandwidth, not necessarily a paid call
+
+**Meaning:** conditional GET avoids transferring/reparsing unchanged content.
+**Example:** vendor returns `304` for P10's stored ETag but still bills/rate-counts the request.
+**Impact:** treating `304` as free understates cost and host load.
+**Fix:** preserve validators, update verification/freshness on valid `304`, and separately
+account for vendor-specific fees and politeness budgets.
+**Trade-off:** validators require correct listing/context binding; without them a payload hash
+can skip projection writes but cannot avoid fetching the body.
+
+### Similar names do not prove identical variants
+
+**Meaning:** entity matching can confuse model, size, color, or bundle.
+**Example:** "P10 Wireless" refers to black headphones in one shop and refurbished white ones in another.
+**Impact:** wrong comparisons, inconsistent history, and incorrect source ranking.
+**Fix:** use global IDs where available, normalize exact attributes/condition,
+retain confidence/match version/provenance, and make remapping reversible.
+**Trade-off:** uncertain listings reduce coverage until reviewed; do not silently merge them.
+
+### Parser repair needs original evidence
+
+**Meaning:** normalized output alone may not retain enough information to fix extraction.
+**Example:** a vendor changes its schema and every price becomes null.
+**Impact:** refetching all historical listings is costly and cannot reconstruct past responses.
+**Fix:** save secure immutable raw payloads with connector/source identity,
+quarantine parser failures, version the fix, and replay recorded data.
+**Trade-off:** raw retention costs storage and may include sensitive fields;
+use approved access/retention/redaction rather than retaining everything forever.
+
+### Fetch access and stale ordering are correctness concerns
+
+**Meaning:** source permission and observation order must survive retries/outages.
+**Example:** robots.txt becomes unreachable, or an older queued response arrives after a newer one.
+**Impact:** unauthorized page fetching or regression of current offers.
+**Fix:** prefer licensed APIs/feeds; apply documented robots/terms policy for pages,
+backoff with source limits, and conditionally accept newer versions into current.
+**Trade-off:** a failed access check may stop refresh and expose staleness;
+history can preserve old observations without making them current.
+
 ## 8. Architecture
 
 ```mermaid
@@ -97,6 +187,57 @@ flowchart LR
     API[Product API] --> Current
     API --> Search[(Search Index)]
 ```
+
+### Architecture walkthrough: collection path and read path
+
+The HLD is conceptual, not a mandated infrastructure layout.
+Solid arrows along scheduler/stream stages represent asynchronous preparation,
+while Product API → Current/Search Index represents synchronous reads of prepared data.
+
+| Component / arrow | Responsibility |
+| --- | --- |
+| Scheduler → Fetch Tasks | Decide listing refresh timing from expiry, popularity, volatility, and quotas |
+| Tasks → Connector Pools | Consume bounded vendor/listing work with per-host/vendor policy |
+| Connectors → 100+ Vendors | Execute feed/API/permitted page requests and conditional verification |
+| Connectors → Raw Payload Store | Persist original response/reference and source/connector metadata |
+| Raw → Normalize/Entity Resolve | Parse schema, currency/terms, and exact product/variant identity |
+| Normalize → Observation Stream | Publish versioned normalized observations for downstream consumers |
+| Stream → Current Projection | Apply only eligible newer observations into the serving model |
+| Stream → History/Analytics | Preserve audit/trends and collection quality/cost signals |
+| Product API → Current Projection | Retrieve already aggregated P10 details/offers with source age/confidence |
+| Product API → Search Index | Discover products/attributes; index is derived, not source truth |
+
+The diagram does not draw the stream-to-index updater or a hot cache:
+indexing is a derived consumer responsibility, and optional caches must preserve projection freshness.
+Vendor data owns source content; raw storage is replay evidence;
+canonical identity/config stores own mapping decisions, and current/index are rebuildable views.
+
+**Happy path:**
+
+1. Scheduler chooses P10's vendor listing before its freshness boundary.
+2. A task claims bounded permitted source capacity and carries listing/connector identity.
+3. Connector sends validators if available; a new body is saved to raw storage,
+   while a valid `304` records successful verification without reparsing.
+4. Normalizer emits typed facts and match/version metadata for new/changed content.
+5. Stream consumers idempotently update current/history and the discovery index.
+6. Lin's GET reads current data and returns provenance, age, variant, and confidence.
+7. A demand refresh signal can prioritize missing coverage without turning GET into 100-way fetch.
+
+**Update/expiry:** `304` verification refreshes the verified listing boundary;
+merely rebuilding an aggregate or search index does not make its underlying observations new.
+New vendor bodies create new normalized versions. Expired entries are labeled/withheld according
+to clarified policy; a queue delay cannot silently extend validity.
+
+**Failure recovery:** durable raw save plus normalization work needs a recoverable handoff
+(recorded job/reference, event intent, or periodic scan), not an unprotected "save then notify".
+Duplicate tasks/events use source identity/version; current rejects stale arrivals.
+Parser failure quarantines the raw reference; fixed versions replay it without extra vendor calls.
+Backlog prioritizes hot products and reports age; unreachable source access checks stop disallowed page work.
+
+**Trade-offs:** raw/history and independent projections add storage/consumer lag but enable replay
+and low-latency reads during vendor outages. Collection feasibility depends on licensed
+feed capacity and source policy; more workers cannot solve a host's contractual limit.
+Checkout, if added elsewhere, must revalidate prices/inventory rather than treat P10's projection as stock truth.
 
 ## 9. Components
 
@@ -174,6 +315,17 @@ Connector contract/schema fixtures, rate limits, robots.txt rules and unreachabl
 **How identify same product?** Global ID first; normalized brand/model/variant with confidence otherwise.
 
 **Interviewer checkpoint:** Before the fetch design, pause: "Do vendors give us licensed feeds or APIs, or must we fetch public pages under robots.txt and their terms, and does hourly expiry mean no listing is ever served older than one hour?"
+
+## Learning resources
+
+Question evidence: [original prompt](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda)
+and [specific audit](../../14-browser-source-audit.md#10-product-data-aggregator).
+**Technical learning, not question evidence:**
+
+- [RFC 9110 conditional requests](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.3): learn validator precedence and unchanged-content verification.
+- [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309): learn robots caching, unavailable versus unreachable handling, and crawler access limits.
+- [Kafka consumer configuration](https://kafka.apache.org/documentation/#consumerconfigs_isolation.level): understand observation consumer visibility and replay boundaries.
+- [Transactional Outbox](https://microservices.io/patterns/data/transactional-outbox.html): learn the durable-handoff idea needed between saved work and event publication.
 
 ## Spoken close
 

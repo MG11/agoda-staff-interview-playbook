@@ -8,6 +8,35 @@ Design/review a supplier booking API for 10–20 suppliers at roughly 100 peak r
 
 **Source boundary:** [Audit of this specific report](../../14-browser-source-audit.md#8-supplier-booking-api-and-java-review); [original-source index](../../sources.md#round-2). Supplier count and peak request rate are reported. Additional SLOs, retention, schemas, and architecture below are practice assumptions.
 
+## Beginner guide: Palm Hotel syncs a changed reservation
+
+Palm Hotel, supplier S8, downloads booking B88 for next week's check-in.
+The guest changes the arrival date; Palm must receive version 2 even if it already downloaded version 1.
+Meanwhile the Java API must keep serving other suppliers without leaking their bookings or exhausting checkout resources.
+
+**Actors:** Palm's software, customer checkout, gateway/Java API, projector, database,
+and developers reviewing client lifetime, cache behavior, and errors.
+**Scope:** supplier retrieval/sync plus Java maintainability and operational correctness.
+**Excluded:** flight-search fan-out and rebuilding checkout/payments.
+The source reports 10–20 suppliers and roughly 100 peak requests/minute plus review topics.
+It does not reproduce every starting component or the full Java code.
+The flawed snippet below is a sketch, not copied interview code; retention/SLOs and the target pipeline are assumptions.
+
+**Simple goal:** Palm gets every relevant booking change while Java side effects remain bounded and testable.
+Read explained issues and section 8 walkthrough first; then the cursor model and Java review.
+Treat DI as ownership/lifetime control, not just a way to mock tests.
+
+| Term | Meaning in B88's lifecycle |
+| --- | --- |
+| DI / strategy / registry | Inject dependencies / interchangeable supplier behavior / trusted map selecting it |
+| OLTP / CDC / projector | Booking transaction store / committed-log capture / worker building supplier data |
+| `feed_seq` / cursor / watermark | Published sequence / client bookmark / closed published boundary |
+| JWK / mTLS | Public token-verification keys / mutual certificate authentication |
+| Tombstone / replay | Explicit deletion change / processing retained events again |
+| Bulkhead / deadline | Bounded resource pool / latest useful completion time |
+| Epoch / fencing | Ownership generation / reject a stale worker's publication |
+| DLQ / PII | Quarantined bad events / guest personal data that needs minimization |
+
 ## 1. Clarifying questions
 
 - Confirm 10–20 suppliers and ~100 requests/minute total.
@@ -67,6 +96,64 @@ Supplier identity comes from OAuth2 client credentials/mTLS. The signed cursor b
 - Keep tombstones/log retention through client replay SLA.
 - Migration/rollback: run the replica and CDC projection side by side, compare per-supplier counts and versions, move suppliers behind a flag, and keep the replica path as rollback until reconciliation is clean.
 
+## Explained issues: API correctness and Java design reinforce each other
+
+### A supplier parameter is not a security boundary
+
+**Meaning:** Palm's token establishes its allowed identity; supplied filters/cursors do not expand it.
+**Example:** Palm submits another supplier's booking ID or signed cursor.
+**Impact:** valid authentication can still expose another hotel's guest data.
+**Fix:** tenant checks at API/query/cache/cursor boundaries and explicit allowed fields;
+use cross-tenant tests for all access paths.
+**Trade-off:** a multi-hotel channel manager needs an authorized supplier set;
+do not infer a vulnerability merely from a tenant value appearing in a URL.
+
+### Moving rows are not a reliable change feed
+
+**Meaning:** current future-check-in membership can change during traversal.
+**Example:** B88 moves from next week's window to next month after Palm downloaded the first page.
+**Impact:** a moving filtered list may miss the amendment and Palm retains an obsolete reservation.
+**Fix:** distinguish keyset browsing from commit-ordered immutable sync;
+feed identity/version plus cancellation/deletion operations are the repairable contract.
+**Trade-off:** replay duplicates need client dedupe, and expired retention requires a consistent resync.
+
+### Insert-order sequencing creates silent loss
+
+**Meaning:** a database identity number is allocated before commit.
+**Example:** A gets 101, B commits 102, Palm checkpoints 102, then A finally commits.
+**Impact:** A never appears after Palm's bookmark.
+**Fix:** serial publication assigns `feed_seq` after source commit; save batch and source
+checkpoint together and fence competing owners at the actual transaction boundary.
+**Trade-off:** serial work per partition bounds throughput; partition suppliers for parallelism,
+not out-of-order publication within one supplier feed.
+
+### Constructing clients inside methods hides lifetime and capacity
+
+**Meaning:** dependencies recreated per request cannot share deliberate pooling/policy ownership.
+**Example:** each Palm page creates a fresh HTTP client and connection pool.
+**Impact:** sockets/configuration proliferate and failure tests cannot control behavior cleanly.
+**Fix:** inject long-lived managed clients/connectors/repository/cache/clock;
+close per-call responses with try-with-resources.
+**Trade-off:** shared clients must be thread-safe and lifecycle-managed; DI alone does not guarantee that.
+
+### Asynchronous Java calls do not automatically stop on deadline
+
+**Meaning:** future timeout changes the caller's waiting state, not necessarily blocking socket work.
+**Example:** `orTimeout` fires but the vendor call still occupies a thread and connection.
+**Impact:** repeated timeouts saturate the executor and harm unrelated suppliers.
+**Fix:** bounded executor/queue, transport timeouts and cancellation policy,
+remaining-deadline propagation, and interrupt handling that stops work/restores the flag.
+**Trade-off:** rejecting excess tasks is intentional overload protection; no unbounded common-pool fan-out.
+
+### A convenient cache or catch block can corrupt meaning
+
+**Meaning:** missing key dimensions and broad exception-to-empty handling turn failure into valid data.
+**Example:** a shared page key serves another supplier's bookings; a timeout caches `[]`.
+**Impact:** leakage or missed reservations despite HTTP success.
+**Fix:** immutable/thread-safe values, tenant/filter/version-complete keys, explicit TTL units,
+typed failures, and no caching of transient failures as no-booking results.
+**Trade-off:** less caching may be correct for unique sync pages; cache policy/JWKs needs expiry and revocation rules.
+
 ## 8. Architecture
 
 ```mermaid
@@ -83,6 +170,58 @@ flowchart LR
     API -->|"page by feed_seq"| Read
     API -.->|"page + signed cursor"| Supplier
 ```
+
+### Architecture walkthrough: a Java request does not run CDC
+
+This diagram is a logical target, not the reproduced supplied HLD.
+Dashed arrows have several meanings here: CDC/reconciliation are background work,
+the JWK branch is a policy lookup, and API → supplier is an ordinary response.
+Line style alone does not establish sync/async semantics.
+
+| Component / arrow | Responsibility |
+| --- | --- |
+| Booking Service → Booking DB + Outbox | Commit authoritative B88 state and pending change together |
+| DB → Change Log by supplier | CDC forwards committed records in intended order |
+| Log → Serial projector | Assign supplier feed positions and map permitted external fields |
+| Projector → Supplier Read DB | Atomically save feed/current state and source/sequence checkpoint |
+| Reconciliation → DB and Read DB | Compare compatible cutoffs/versions and repair the derived view |
+| Supplier client → Gateway | External entry, identity, permission, quota, and request bounds |
+| Gateway → Policy/JWK cache | Read allowed partner policy and token keys with controlled expiry/revocation |
+| Gateway → Booking API | Pass validated supplier context to the Java contract layer |
+| API → Read DB | Query an authorized cursor range using pooled resources |
+| API → Supplier | Return partner-safe page, signed bookmark, watermark, and freshness |
+
+Booking DB owns truth about B88. Read DB owns published supplier sequence positions.
+Policy/JWK cache is an optimization over configured authority/key sources, not booking storage.
+The projector checkpoint is separate from Palm's durable applied-page checkpoint.
+
+**Happy path:**
+
+1. Checkout changes B88 and commits version plus outbox in one transaction.
+2. CDC/log retains the committed change for background processing.
+3. A current partition owner appends the next feed position, applies newer state,
+   and saves source checkpoint in the same read-store transaction.
+4. Palm sends GET with its last saved cursor; gateway validates identity and quota.
+5. Java API validates cursor tenant/filter/retention, limits, and freshness policy.
+6. A bounded pooled query reads Palm's feed; the API serializes the external DTO.
+7. Palm applies the page using `(booking_id, version)` and then saves its bookmark.
+
+**Update/cancellation:** B88's amended check-in appears as a new version in the feed,
+even if it moves outside an earlier browse window. Cancellation stays auditable;
+physical deletion gets a retained tombstone. Old client cursors eventually require snapshot resync.
+
+**Failure recovery:** before-batch-commit crash replays; after-commit-before-ack crash also
+replays safely under source dedupe/version/progress checks.
+Competing stale projectors must not publish another batch; unique sequence/checkpoint guards fence them.
+API timeout never advances Palm's bookmark; it retries its last durable one.
+A bad mapper requires repair/reconciliation; a broken key cache needs bounded authoritative
+refresh or safe rejection, never skipped identity verification.
+
+**Sync versus async:** gateway/policy/API/read-store work is the synchronous request.
+CDC/projector/reconciliation prepare data independently and may lag.
+Java strategy interfaces organize supplier-specific behavior without changing these consistency promises.
+At the reported low peak rate, bounded indexed reads/replica may be the first phase;
+the full projection buys recoverability and schema isolation with extra operational cost.
 
 ## 9. Components
 
@@ -180,6 +319,17 @@ Unit cursor/TTL/policy, component DB/CDC, connector contract, cross-tenant secur
 **Why not page by the database sequence?** It is assigned at insert, not commit, so a lower value can commit after a higher one and land behind the client's checkpoint. `feed_seq` is assigned after commit, in commit order.
 
 **Interviewer checkpoint:** After the CDC projection and cursor contract, pause: "Shall I move to the Java review now, or go deeper on replay and resync for suppliers that fall behind retention?"
+
+## Learning resources
+
+Question evidence: [original report](https://leetcode.com/discuss/post/8292630)
+and [specific audit](../../14-browser-source-audit.md#8-supplier-booking-api-and-java-review) establish the reported scale and Java topics.
+**Technical learning, not question evidence:**
+
+- [Transactional Outbox](https://microservices.io/patterns/data/transactional-outbox.html): understand atomic booking/change recording.
+- [PostgreSQL transaction information](https://www.postgresql.org/docs/current/functions-info.html): study transaction IDs/snapshots and why insert sequences are not commit order.
+- [Distributed locking and fencing](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html): understand stale projector ownership and protected writes.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): learn safe retrieval and explicit failure contracts used by supplier clients.
 
 ## Spoken close
 

@@ -10,6 +10,92 @@ Design a Ticketmaster-like booking system supporting seated and general-admissio
 
 **Source boundary:** [Audit of the ticket prompt](../../14-browser-source-audit.md#15-ticket-booking); [audit of the separately reported concert variant](../../14-browser-source-audit.md#12-booking-review-and-concert-flash-sale); [original-source index](../../sources.md#round-3). These are related but distinct sources. Exact traffic counts, hold duration, waiting-room policy, and implementation below are practice assumptions; attribution caveats remain above.
 
+## Beginner guide: looking at a seat is not owning it
+
+Imagine Lina and Omar both see seat B12 at Harbor Arena. Lina also wants B13 for
+a friend; Omar wants one ticket. Meanwhile a standing section sells quantities
+without named seats. Seeing “available” is only an invitation to attempt a hold.
+
+**Actors:** buyers, event organizers, the waiting room, inventory owner, order
+workflow, payment provider, and ticket issuer.
+**Simple goal:** sell each assigned seat once, keep standing-section sales within
+capacity, and tell each buyer accurately whether payment and booking completed.
+
+**Scope:** event discovery, admissions, assigned seats, general admission (GA),
+holds, payment, cancellation, and ticket delivery. Artist scheduling, resale,
+venue entry hardware, and a full payment processor are not required here.
+
+**Starting design:** no original component diagram is disclosed in the prompt.
+The Ticketmaster-like requirements are reported; our transaction boundaries,
+waiting-room algorithm, four-ticket limit, and numeric scale are practice choices.
+The catalog's Agoda association does not establish a particular interview round.
+
+Read this story and issues first, then the walkthrough at architecture, then the
+state/API sections. Finish with capacity and failure tests. Keep the 15 numbered
+sections as the detailed answer rather than treating every box as mandatory.
+
+### Small glossary
+
+| Term | Meaning in Harbor Arena's sale |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| GA | General admission: sell a quantity from a section's limited capacity |
+| Hold | Temporary exclusive claim, not yet a confirmed ticket |
+| Conditional transaction | Commit only if seats, capacity, and account limit still allow it |
+| Admission token / nonce | Proof the buyer may attempt checkout / unique redemption identity |
+| Saga | Durable multi-step order with explicit recovery when steps fail |
+| Authorization / capture / void | Reserve payment capacity / collect funds / cancel an unused authorization |
+| Idempotency | Repeating an order or payment command preserves one intended effect |
+| Outbox / projection | Events saved with inventory writes / derived read view |
+| Fencing | Prevent an expired hold owner or old region from writing |
+| Shard / SLO / p95 | Data ownership partition / operational target / 95th percentile latency |
+| RPO / RTO | Acceptable lost durable records / recovery time |
+
+### Issues explained: four ways to sell a ticket incorrectly
+
+These are failure modes to evaluate, not an assertion that the source supplied a
+broken implementation.
+
+#### Trusting the seat map to award ownership
+
+**Meaning:** cached display state can be older than a concurrent purchase.
+**Example:** both buyers see B12 green; two application handlers each check the cache.
+**Impact:** both could pay for one seat if no authoritative conditional write exists.
+**Fix:** inventory claims all requested seats in one short transaction; GA atomically
+checks capacity and records the hold's owned quantity. Cache never allocates.
+**Tradeoff:** stale displays produce legitimate conflicts at hold time; UX must offer
+another seat, not pretend every displayed choice is guaranteed.
+
+#### Enforcing the purchase limit only in the browser
+
+**Meaning:** a buyer can open multiple tabs or devices, each appearing below the limit.
+**Example:** Lina submits two concurrent three-ticket holds against a four-ticket limit.
+**Impact:** scarce inventory concentrates unfairly and organizer limits are bypassed.
+**Fix:** update the account-event held/sold counter in the same inventory transaction
+as the seats or GA quantity; failed transactions undo both changes.
+**Tradeoff:** the account counter adds contention and identity checks. It enforces an
+account policy, not magical proof that two different accounts are different humans.
+
+#### Releasing inventory because payment timed out
+
+**Meaning:** no response from the provider is not proof that no capture happened.
+**Example:** Lina's capture succeeds but its response is lost as her hold timer fires.
+**Impact:** B12 may be resold while Lina was charged, or a new payment attempt charges twice.
+**Fix:** transition the hold to payment-pending with its own deadline, retain it during
+unknown capture, and resolve the stable provider operation before release or retry.
+**Tradeoff:** ambiguous payments temporarily reduce available inventory; scanners and
+reconciliation need ownership and escalation, not infinite automatic extensions.
+
+#### Letting the flash crowd reach the inventory database
+
+**Meaning:** stateless API scaling cannot multiply a hot event's transactional capacity.
+**Example:** 100,000 requests/sec all attempt seats in one popular section.
+**Impact:** lock waits and pool exhaustion prevent even already-paying buyers finishing.
+**Fix:** meter signed admissions based on downstream capacity, cache browsing, and
+reserve confirmation/repair capacity; split ownership only along disjoint sections.
+**Tradeoff:** buyers wait and fairness becomes a product/operational responsibility.
+Sharding improves throughput only when it avoids overlapping inventory authority.
+
 ## 1. Clarifying questions
 
 - Assigned seats, general admission, or both?
@@ -110,6 +196,66 @@ flowchart LR
     Expiry[Expiry Workers] --> Inventory
     Recon[Reconciler] --> Order
 ```
+
+### Architecture walkthrough: three paths, one inventory authority
+
+The diagram is a **conceptual HLD**, not a provider's deployment. Solid arrows mean
+calls/access; the dotted catalog/DB arrows mean background fact propagation. The
+user does not synchronously traverse every branch before buying a ticket.
+
+- **User → CDN:** download static event pages and seat-map geometry, not live ownership.
+- **User → Event Search; Catalog → Search:** search reads a derived index fed by the
+  catalog's event metadata. The catalog owns descriptions; the index does not own seats.
+- **User → WAF/Bot Defense → Waiting Room:** reject abuse and establish admission.
+  The waiting room issues event/account-bound permission, not a reservation.
+- **Waiting Room → Booking API:** an admitted buyer's subsequent request presents its
+  token; the room is not a proxy that owns the buyer's entire checkout.
+- **API → Advisory Availability:** read an approximate seat/section view quickly.
+- **API → Inventory Service → Inventory DB + Outbox:** atomically check seats/quantity,
+  purchase limit, and hold identity. This DB is the authority for capacity and holds.
+- **API → Order Workflow → Payment Gateway:** durable order execution calls external
+  money services outside inventory locks. Payment has its own authoritative operations;
+  the inventory DB does not independently decide whether a provider captured funds.
+- **DB → Event Bus → Ticket/Notification:** committed order/inventory facts trigger
+  idempotent ticket issuance and email. Email failure cannot erase a confirmed order.
+- **Expiry Workers → Inventory:** workers request conditional release of eligible holds;
+  they cannot indiscriminately free payment-unknown seats.
+- **Reconciler → Order:** resolve incomplete payment/order work against provider records,
+  then use domain APIs for safe state changes rather than bypassing inventory checks.
+
+The event branch also refreshes the advisory view, although its arrow is not drawn.
+The order state/outbox boundary must make confirmed facts recoverable before tickets
+are emitted; a cylinder label is not a global transaction with the payment provider.
+
+#### Numbered happy path
+
+1. Lina searches Harbor Arena's event and reads total prices and purchase limits.
+2. She joins the waiting room and receives a valid admission token.
+3. The API checks that token and asks inventory for B12 and B13.
+4. One transaction claims both seats and two units of her account allowance, or neither.
+5. Creating an order binds it uniquely to the hold; payment-pending prevents normal expiry.
+6. Payment authorizes then captures using durable operation identities.
+7. Capture success permits inventory to mark her owned seats sold and the order confirmed.
+8. Durable facts issue one ticket per sold unit; status is queryable before email arrives.
+
+#### Cancellation and settlement are separate decisions
+
+1. Before payment, release an eligible hold and decrement held allowance atomically.
+2. On a definite payment failure, resolve/void any authorization before safe release.
+3. After capture/confirmation, cancellation follows organizer policy and an idempotent
+   refund; returning seats to sale is a separate authorized inventory transition.
+4. Provider settlement and bank payout may happen later. A captured/confirmed ticket
+   is not evidence that a bank statement already contains that individual purchase.
+
+#### Recovery and tradeoffs
+
+If Omar loses the hold response, the same API key retrieves the durable result rather
+than awarding a second hold. Outbox replay may duplicate events, so ticket issuance
+deduplicates by confirmed order/item identity. A provider outage preserves known
+in-flight operations; unknown captures are reconciled before freeing seats.
+Region promotion pauses selling until the old writer is fenced. Strong inventory
+ownership sacrifices minority-region availability; advisory reads and async tickets
+preserve useful service without weakening the no-oversell rule.
 
 ## 9. Components
 
@@ -212,6 +358,18 @@ Decision rights: Payments owns capture policy and retries (with Product; Finance
 **Active-active?** Only with consensus; prefer event home.
 
 **Interviewer checkpoint:** After the state model, pause: "Should payment capture happen before confirmation (or as one immediate sale), and are a 10-minute hold and a 4-ticket limit acceptable?"
+
+## Learning resources
+
+Evidence: [ticket prompt](https://www.hellointerview.com/community/questions/ticket-booking-system/cm4szwvht003pnqlrkhad2xjd?company=Agoda),
+[ticket audit](../../14-browser-source-audit.md#15-ticket-booking), and
+[concert report](https://leetcode.com/discuss/interview-experience/7082771) retain the distinct attribution boundaries.
+These references are **technical learning, not evidence of the question**:
+
+- [PostgreSQL explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html): short row locks, deadlocks, and why multi-seat claims need deterministic ordering.
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): coordinating inventory and money without a distributed database transaction.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): authorization versus capture and provider-specific expiry.
+- [Google SRE overload handling](https://sre.google/sre-book/handling-overload/): admission and load shedding before scarce resources collapse.
 
 ## Spoken close
 

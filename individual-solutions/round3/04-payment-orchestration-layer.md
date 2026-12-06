@@ -8,6 +8,93 @@ Design a high-throughput marketplace payment layer that coordinates multi-party 
 
 **Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#17-payment-orchestration); [original-source index](../../sources.md#round-3). No numeric throughput or exact round was stated. The local ledger boundary and external saga below are proposed ways to meet the business goal, not a source-mandated distributed transaction.
 
+## Beginner guide: one customer charge, several obligations
+
+Imagine Sara pays 10,000 USD cents for a fictional MarketLane purchase. Under an
+illustrative split, 8,000 cents belong to the seller, 1,000 to tax liabilities, and
+1,000 to the platform. The seller's bank might receive its payout tomorrow.
+The split is an example, not a tax rule or a source-reported requirement.
+
+**Actors:** customer, marketplace, seller/payees, risk/compliance, tax service,
+payment processor, banks, settlement workers, and Finance.
+**Simple goal:** collect money safely, record exactly who is owed what, and recover
+each unfinished transfer without collecting or paying twice.
+
+**Scope:** pay-in, splits, liability accounting, payout, refund, dispute, and repair.
+Bank internals and tax-law interpretation are excluded; approved policies and
+external contracts supply those decisions. This is broader than an order coordinator.
+
+**Starting point:** the prompt supplies no original diagram or required global
+transaction protocol. Its atomic business-outcome goal does not mean banks support
+one ACID transaction. Our local ledger plus external saga is a proposed boundary;
+volume, split example, FX policy, and capture policy remain practice assumptions.
+
+Read the issue stories and HLD walkthrough first, then money-state/entities/API.
+Use capacity and compliance sections after understanding pay-in versus payout.
+The 15 numbered sections retain the detailed design and its correctness rules.
+
+### Small glossary
+
+| Term | Meaning for MarketLane |
+| --- | --- |
+| HLD | High-Level Design: major responsibilities and information paths, not exact servers |
+| Pay-in / payout / settlement | Customer collection / sending a payee funds / resolving obligations and provider transfers |
+| Liability | Money the platform owes a seller, tax authority, or other party |
+| Ledger / journal | Financial record / immutable balanced group of accounting entries |
+| Minor units / FX | Integer currency units such as cents / foreign exchange |
+| Authorize / capture / refund | Hold payment capacity / collect funds / return collected funds |
+| Saga / idempotency | Recoverable multi-party workflow / repeated command has one intended effect |
+| PSP / webhook | Payment provider / asynchronous provider notification |
+| KYC/KYB / AML | Customer/business identity checks / anti-money-laundering controls |
+| Chargeback / reserve / clawback | Disputed payment reversal / retained risk buffer / recovering money already paid |
+| Outbox / RPO / RTO | Work saved with financial state / tolerated data loss / recovery time |
+
+### Issues explained: the split is not a distributed bank transaction
+
+These are risks to reason about, not undocumented failures in the prompt's system.
+
+#### Promising global all-or-nothing money movement
+
+**Meaning:** separate banks and processors commit independently.
+**Example:** Sara is charged; the seller transfer succeeds; the tax API times out.
+**Impact:** saying “failed, nothing happened” hides real money and can trigger a
+second customer charge or reverse the wrong party.
+**Fix:** define a local atomic pay-in/ledger boundary, persist obligations, and drive
+external steps with stable identities, explicit pending states, and reconciliation.
+**Tradeoff:** customer confirmation can be logically atomic while payouts remain
+eventual. If the business requires every payee settled first, confirmation must wait.
+
+#### Treating a payment-status row as accounting
+
+**Meaning:** `CAPTURED` says funds moved, not how much each party is owed or paid.
+**Example:** a seller receives 8,000 cents and Sara later gets a partial refund.
+**Impact:** mutating the original amount erases history and leaves balances unauditable.
+**Fix:** post immutable balanced journals, accrue each liability, and create reversing
+or adjustment journals for refunds, fees, and disputes.
+**Tradeoff:** ledger schema, partitioning, close procedures, and accounting review
+are additional work. Cached balance views cannot become write authority.
+
+#### Losing cents when splitting or converting currencies
+
+**Meaning:** percentages and FX may produce fractional minor units.
+**Example:** dividing a cent among three recipients or using a USD-style exponent
+for a JPY amount yields a split that does not equal the collected amount.
+**Impact:** repeated rounding drift creates unexplained losses or overpayments.
+**Fix:** store currency and integer minor units, lock the applicable FX quote/version,
+allocate remainders deterministically, and balance journals per currency.
+**Tradeoff:** cross-currency accounting needs explicit FX/clearing accounts and an
+approved refund-rate policy, not one sum of unlike currencies.
+
+#### Paying out before considering later loss
+
+**Meaning:** capture success does not eliminate future refunds or chargebacks.
+**Example:** the seller was paid yesterday and Sara disputes the purchase today.
+**Impact:** the platform may fund the reversal while the seller balance turns negative.
+**Fix:** track disputes separately, assign contractual loss ownership, retain reserves
+where approved, and recover negative balances through future netting or collections.
+**Tradeoff:** reserves delay seller cash and review holds reduce payout speed.
+Risk/Finance/Compliance must own those decisions rather than an automatic retry loop.
+
 ## 1. Clarifying questions
 
 - Pay-in only, or also split settlement/payout?
@@ -114,6 +201,68 @@ flowchart LR
     Recon[Reconciliation] --> DB
 ```
 
+### Architecture walkthrough: money facts versus movement instructions
+
+This is a **conceptual design**, not an actual marketplace deployment. Solid arrows
+show calls/access, dotted facts show background publication. The DB transaction is
+local; the processor, bank, and tax service are not inside it.
+
+- **Client → Payment API:** authenticate merchant/customer context and submit an
+  idempotent intent/operation. A retry retrieves the same business identity.
+- **API → Risk/Compliance:** evaluate pay-in policy and required review; payout
+  screening also occurs in the settlement path, not only at initial checkout.
+- **API → Payment Orchestrator:** sequence versioned split, authorization/capture,
+  and follow-up work. It owns progress, not independent bank records.
+- **Orchestrator → Payment DB + Ledger + Outbox:** atomically commit known money facts,
+  balanced journals, liabilities, and publishable work. This is internal financial truth.
+- **Orchestrator → Provider Router → Processors/Banks:** choose an eligible provider
+  and translate commands with durable operation identities. External statements
+  are authoritative evidence of their own movements.
+- **Orchestrator → Tax Service:** obtain a versioned approved calculation. A timeout
+  cannot be replaced with invented tax; use the agreed pending/fallback policy.
+- **DB → Event Bus:** publish committed captured-liability facts with an outbox relay.
+  The event is not evidence that a payout already succeeded.
+- **Bus → Settlement/Payout:** consume obligations, apply compliance/reserve rules,
+  and create individual durable payout instructions. Calls to banks/PSPs and their
+  acknowledgments are logically part of this box although omitted from the diagram.
+- **Bus → Notifications:** inform customer/payees after durable transitions; messaging
+  retries cannot create another journal or payout.
+- **Reconciliation → DB:** match provider/bank evidence and record guarded repair or
+  adjustment transactions with audit. It does not overwrite immutable ledger history.
+
+The sequence diagram abbreviates pre-dispatch persistence: each external operation
+must be stored before send, even though its illustrated money journal comes later.
+
+#### Numbered happy path
+
+1. Sara's intended payment and request key are stored.
+2. Risk allows it; tax and split policy produce a versioned 10,000-cent plan.
+3. Persist an authorization/capture operation, then send it to the chosen processor.
+4. On confirmed capture, atomically post the balanced journal and split liabilities.
+5. Return captured/confirmed business status under the chosen pay-in policy.
+6. Outbox delivery makes seller/tax obligations visible to settlement.
+7. Settlement checks payee compliance and available liabilities before issuing payouts.
+8. Provider/bank acknowledgment resolves each instruction; Finance reconciles close.
+
+#### Cancellation, refund, and a failed payout
+
+1. Before capture, cancellation voids an authorization once its outcome is known.
+2. After capture, refund uses its own operation identity and an atomic captured-minus-
+   refunded guard; concurrent requests cannot refund more than was collected.
+3. A refund/dispute changes liabilities through journals, not by deleting history.
+4. If one payout fails, that liability remains payable; retry only that instruction.
+5. If already-paid funds must be recovered, record negative balance/clawback under
+   the contract rather than pretending the bank transfer never happened.
+
+#### Recovery and tradeoffs
+
+An unknown processor call stays processing and retains provider affinity. Webhooks
+are signed, deduplicated, and checked against expected operations. Lost DB responses
+are resolved by durable identity and external evidence. Tax outage blocks or uses an
+approved quoted policy; it must not silently alter the split. Local atomic journals
+buy auditable financial correctness; independent external settlement introduces
+pending liabilities, review queues, and reconciliation that must be operated.
+
 ## 9. Components
 
 - Orchestrator persists each step and stable external idempotency key.
@@ -200,6 +349,17 @@ Tokenize cards; isolate PCI zone; encrypt secrets/PII; signed webhooks; maker-ch
 **Why a ledger?** Payment status alone cannot represent balances, splits, reversals, or audit.
 
 **Interviewer checkpoint:** After clarifying, pause: "Is this one customer charge with internal ledger splits, or must each party be charged or paid out separately—and who bears chargeback losses after payout?"
+
+## Learning resources
+
+Evidence: [original marketplace prompt](https://www.hellointerview.com/community/questions/payment-orchestration-layer/cmpsexroz0lar09ad79tx4i9l?company=Agoda)
+and [prompt audit](../../14-browser-source-audit.md#17-payment-orchestration).
+These are **technical learning, not evidence of source requirements**:
+
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): partial external outcomes and business compensation.
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): safe operation identity and provider-specific replay semantics.
+- [PostgreSQL transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html): local concurrency guards for refunds and financial state.
+- [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): currency codes and minor-unit conventions needed for deterministic splits.
 
 ## Spoken close
 

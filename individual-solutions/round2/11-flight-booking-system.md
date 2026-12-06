@@ -8,6 +8,35 @@ Discuss a flight-booking platform under contention, payment failures, and synchr
 
 **Source boundary:** [Audit of this report's platform round](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison); [original-source index](../../sources.md#round-2). The source does not prescribe traffic counts, hold duration, or a transaction protocol; the detailed workflow below is practice synthesis.
 
+## Beginner guide: Emma must not buy two tickets after one timeout
+
+Emma selects a Bangkok–Paris fare. The airline creates reservation PNR E11,
+payment is authorized, and ticketing is requested. The ticket reply disappears.
+Emma refreshes the page: the platform must investigate E11, not blindly purchase again.
+
+**Actors:** Emma, Booking API/workflow, airline/aggregator, payment provider,
+notification consumer, deadline scanners, and reconciliation/support teams.
+**Scope:** safe booking under contention and supplier/payment uncertainty.
+**Excluded:** designing full flight discovery or claiming the platform controls every airline seat.
+The source reports booking concerns, not a complete starting HLD, transaction protocol,
+traffic count, hold duration, or mandatory allotment ownership.
+The owned seat-block, merchant-of-record variants and detailed state machine below are practice extensions.
+
+**Simple goal:** one auditable purchase outcome, with truthful Processing status while uncertain.
+Read the risk explanations and section 8 walkthrough first; then states/API and supplier capability questions.
+Finish with multi-leg failure and deadlines; they show where compensation stops being simple.
+
+| Term | Meaning for E11 |
+| --- | --- |
+| PNR / `ticket_by` | Supplier reservation locator / deadline for issuing its ticket |
+| Hold / ticketing | Temporary reservation / issuing the travel document |
+| Merchant of record (MoR) | Party charging the traveler and owning payment obligations |
+| Authorization / capture / void / refund | Reserve funds / collect / undo eligible authorization or ticket / return captured money |
+| Idempotency / request hash | One operation identity / same identity must have the same input |
+| Saga / pivot | Durable business steps with recovery / step after which clean reversal is no longer assured |
+| Allotment / CAS | Contracted owned seat block / atomic conditional state transition |
+| Reconciliation / fencing | Establish and repair external outcome / reject stale workflow owners |
+
 ## 1. Clarifying questions
 
 - Does Agoda own any inventory (allotments/seat blocks) or is every seat supplier-owned?
@@ -92,6 +121,66 @@ These codes align with IETF Internet-Draft `draft-ietf-httpapi-idempotency-key-h
 - Allotment we own by contract: conditional decrement `UPDATE allotment SET sold = sold + :n WHERE allotment_id = :a AND sold + :n <= capacity` (zero rows = sold out); ticket against the block and return unsold seats to the airline by the contract's `release_at`.
 - Encrypt/tokenize traveler/PII; payment method remains tokenized.
 
+## Explained issues: success in one system is not success everywhere
+
+### Searching a seat does not own it
+
+**Meaning:** cached supplier availability is advisory, while a contracted allotment is locally managed capacity.
+**Example:** Emma and another traveler select the same last external seat.
+**Impact:** decrementing a local cache cannot prevent airline oversell.
+**Fix:** revalidate/hold through the supplier; only enforce local conditional capacity
+decrement for inventory the platform truly owns by contract.
+**Trade-off:** external contention depends on supplier capabilities; owned allotments add
+release deadlines and reconciliation obligations rather than replacing supplier ticket truth.
+
+### A repeated click and an ambiguous external retry are different problems
+
+**Meaning:** local uniqueness prevents duplicate workflow creation, but sent supplier effects also need stable identity.
+**Example:** Emma retries after ticket E11 issued but local confirmation failed.
+**Impact:** a new supplier reference creates another ticket despite a neat local state machine.
+**Fix:** claim customer-scoped key/request hash before external work,
+persist downstream identities, and query/resend the same unknown operation only under supplier policy.
+**Trade-off:** unsupported lookup/idempotency needs conservative Processing/manual recovery;
+do not claim a local unique index alone guarantees one external ticket.
+
+### Payment order depends on who charges and what the supplier supports
+
+**Meaning:** "pay then book" is not one universal integration contract.
+**Example:** an airline-MoR supplier charges the card itself during ticketing,
+but the platform also captures through its own gateway.
+**Impact:** a double charge or incorrectly owned refund/chargeback responsibility.
+**Fix:** persist merchant-of-record and capabilities per contract; platform-MoR flow
+prefers supplier hold, authorization, ticketing, then capture.
+**Trade-off:** suppliers without holds require explicit payment-first/supplier-first exposure and compensation.
+Airline-MoR flow records the supplier payment outcome and does not duplicate platform capture.
+
+### Hold and authorization deadlines can invalidate a delayed workflow
+
+**Meaning:** a reserved seat and reserved funds expire on different clocks.
+**Example:** a worker restart delays E11 past `ticket_by`; the airline auto-cancels.
+**Impact:** funds may remain authorized while no valid travel reservation exists.
+**Fix:** persist/scan deadlines, act before safety margins, and resolve payment expiry/re-authorization.
+**Trade-off:** deadline-driven release may lose a recoverable sale; failing to act hides an inevitable cancellation.
+
+### Cancellation after ticketing is not always clean compensation
+
+**Meaning:** void windows and refund penalties change the reversibility of an issued ticket.
+**Example:** leg A tickets, leg B fails, and A's void window has already closed.
+**Impact:** cancelling can incur penalties and leave the customer without the intended itinerary.
+**Fix:** hold all legs first where possible; recover forward before remaining deadlines,
+then void within eligible windows or refund/rebook with consent and manual escalation.
+**Trade-off:** forward recovery carries cost/exposure; supplier-specific rules decide when it is preferable.
+
+### Notifications and schedule changes must not rewrite truth casually
+
+**Meaning:** email delivery is not ticket confirmation, and later airline changes are new business events.
+**Example:** notification fails after E11 tickets, or the airline changes a connection time.
+**Impact:** duplicate purchase on notification failure or missed passenger disruption.
+**Fix:** asynchronous notification from durable events; versioned schedule-change ingestion,
+connection checks, and explicit accept/rebook/refund workflow.
+**Trade-off:** recovery/user communication takes time and needs policy ownership;
+keep pending cases visible rather than silently overwriting an issued itinerary.
+
 ## 8. Architecture
 
 ```mermaid
@@ -107,6 +196,56 @@ flowchart LR
     Bus --> Notify[Notification / Ticket]
     Recon[Reconciler] --> Workflow
 ```
+
+### Architecture walkthrough: durable intent around external effects
+
+This conceptual HLD does not prescribe a deployment per box.
+Solid arrows describe calls; DB → Event Bus and notification consumption are asynchronous.
+The reconciler branch is a recovery process, not a required step of every HTTP request.
+
+| Component / arrow | Responsibility |
+| --- | --- |
+| Client → Booking API | Authenticate ownership, validate server offer reference, and claim request identity |
+| API → Durable Booking Workflow | Start/resume a persisted state machine, potentially beyond HTTP lifetime |
+| Workflow → Booking DB + Outbox | Persist intent, outcome, version/deadline, and pending event atomically |
+| Workflow → Supplier Adapter | Reprice/hold/ticket/cancel/status using supplier-specific capabilities |
+| Adapter → Airline/Aggregator | Execute actual external reservation/ticket effects |
+| Workflow → Payment Gateway → PSP | Track authorization/capture/void/refund operations and provider outcomes |
+| DB → Event Bus | Relay committed outbox events with retryable delivery |
+| Bus → Notification/Ticket | Communicate the persisted outcome and generate documents; do not create booking truth |
+| Reconciler → Workflow | Find aged pending/unknown steps, query supplier/payment status, and apply guarded repair |
+
+Airline owns external reservation/ticket truth; PSP owns its executed money outcome.
+Local DB owns workflow identity, attempts, and approved local inventory where applicable.
+The Event Bus transports facts; it does not make a ticket exist.
+The shown payment path is platform-MoR practice. Airline-MoR uses the contract's
+PCI vault/proxy route and records outcome without platform capture.
+
+**Happy path:**
+
+1. Emma posts a server-owned offer and request identity; API persists a single workflow.
+2. Workflow records revalidation intent, loads supplier terms/current availability, and checks consent.
+3. Adapter obtains E11 hold and `ticket_by`; local state stores both.
+4. Platform-MoR payment authorizes with a persisted operation key and expiry.
+5. Workflow tickets before deadlines, records supplier identifiers, then attempts capture.
+6. Local outcome and outbox facts commit; Emma sees Confirmed or an honest pending state.
+7. Event relay/notification deliver the result independently; consumer retries cannot purchase again.
+
+**Cancellation/update:** cancellation claims a new operation identity, checks fare/void rules,
+requests supplier reversal and the correct payment void/refund, and retains all outcomes.
+A release scanner must not undo a confirmed/in-payment hold; use guarded state transitions
+and transactional owned-capacity release. Schedule changes create explicit pending customer actions.
+
+**Failure recovery:** persist intent before send so a restart can identify ambiguous effects.
+Query E11/payment status after timeout; absence in a lagging search is not proof of no charge.
+After external success/local-write failure, reconciliation completes local state rather than issuing again.
+Outbox relay retries delivery; expired authorization and multi-leg partial ticketing follow policy-controlled recovery.
+
+**Sync versus async:** a request may await several steps, but durable execution continues/resumes
+without its original process. Scanners, event delivery, and reconciliation are background work.
+No transaction atomically commits airline, PSP, and local DB.
+The trade-off is visible Processing states and operational recovery burden instead of false immediate certainty;
+compensation may have penalties and cannot promise every issued ticket is freely reversible.
 
 ## 9. Components
 
@@ -191,6 +330,17 @@ Tokenize payment/PII, least privilege supplier credentials, signed callbacks, au
 **What user sees on timeout?** `PROCESSING`, not false failure.
 
 **Interviewer checkpoint:** After the state machine, pause: "Who is merchant of record for each supplier, and do suppliers give PNR holds with a ticketing time limit and a void window, or must we ticket immediately?"
+
+## Learning resources
+
+Question evidence: [original report](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda)
+and [specific audit](../../14-browser-source-audit.md#11-staffsse-flight-booking-and-architecture-comparison).
+**Technical learning, not question evidence:**
+
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): understand local transactions, compensation, and why external booking cannot be one ACID commit.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): study payment authorization expiry independently of airline PNR deadlines.
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): learn replay behavior; supplier ticket retry semantics are contract-specific, not guaranteed by analogy.
+- [Stripe Search](https://docs.stripe.com/search): understand why delayed visibility means "not found" may not establish "not charged".
 
 ## Spoken close
 

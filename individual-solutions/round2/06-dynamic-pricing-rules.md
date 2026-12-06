@@ -8,6 +8,34 @@ Design a system to define, manage, and apply discounts, tiered prices, and real-
 
 **Source boundary:** [Audit of this specific prompt](../../14-browser-source-audit.md#6-pricing-rules); [original-source index](../../sources.md#round-2). No numeric constraints or interview round were visible. Versioning, precedence, APIs, and scale below are proposed solution decisions.
 
+## Beginner guide: a discount needs an unambiguous recipe
+
+Lena manages a room promotion: "10% off weekend stays, but never below the approved floor."
+Another author adds a fixed loyalty discount. When a customer qualifies for both,
+the engine must know which rule applies first, whether both stack, and how rounding works.
+
+**Actors:** rule author Lena, independent approver, control-plane operators,
+quote service, live evaluator, and Product/Finance/Legal reviewing policy outcomes.
+**Scope:** manage and apply versioned discounts, tiered prices, and real-time rules.
+**Excluded:** full supplier search, payment collection, and a general arbitrary-code execution service.
+The source gives the rule-management problem, not a supplied initial architecture or traffic scale.
+The DSL, lifecycle, approval/rollout process, and numerical targets below are design choices.
+
+**Simple goal:** approved pricing recipes produce repeatable, explainable results and can be rolled back safely.
+Read the explained conflicts and section 8 walkthrough before the lifecycle/API.
+Then read the exact evaluation order and tiered-pricing distinction; finish with rollout tests.
+
+| Term | Meaning in Lena's promotion |
+| --- | --- |
+| DSL / typed facts | Restricted rule language / inputs with declared type and units |
+| Precedence / stacking / exclusive group | Which rule wins / whether discounts combine / alternatives that cannot both apply |
+| Volume / graduated tier | All units at the reached tier / each quantity band priced separately |
+| Control plane / data plane | Manage approved recipes / evaluate live prices |
+| Artifact / content hash | Compiled immutable recipe set / identity of its exact contents |
+| Atomic swap / pinned version | Replace the whole recipe together / use one exact recipe per evaluation |
+| Guardrail / shadow evaluation | Bound final outcomes / compare a new policy without charging its output |
+| Version skew / last known good | Workers using different versions / retained approved usable version |
+
 ## 1. Clarifying questions
 
 - Rule authors, approval workflow, and regulatory controls?
@@ -71,6 +99,64 @@ Evaluation is an internal contract receiving normalized typed facts and returnin
 - Unique immutable version and content hash.
 - Evaluation traces sampled to analytical storage, not hot OLTP.
 
+## Explained issues: ambiguity in rules becomes ambiguity in money
+
+### Discounts do not commute
+
+**Meaning:** applying the same actions in another order can change the total.
+**Example:** on a 100-unit base, 10% then 10 units off gives 80; reversing gives 81.
+**Impact:** worker order or database retrieval order changes customer prices.
+**Fix:** define eligibility, priority, exclusivity, stacking, floors/caps, and rounding order;
+reject ambiguous exclusive overlaps rather than rely on arbitrary authoring order.
+**Trade-off:** stricter policy reduces flexibility but makes simulations and customer explanations trustworthy.
+
+### "Tiered price" is not one calculation
+
+**Meaning:** volume and graduated tiers have different meanings at boundaries.
+**Example:** an order crossing a tier either reprices every unit or only the units in the new band.
+**Impact:** invoiced totals differ even when authors believe they configured the same promotion.
+**Fix:** encode the tier mode explicitly and test exact boundary quantities with currency rounding.
+**Trade-off:** the authoring UI and DSL gain extra concepts; simplifying them away creates hidden ambiguity.
+
+### A remote lookup for every rule makes live evaluation fragile
+
+**Meaning:** storing rules in a DB does not mean evaluating each with a separate live query.
+**Example:** 10,000 active rules are checked on every quote at the illustrative 20k evaluations/sec.
+**Impact:** database and latency explode; a control-plane incident becomes a pricing outage.
+**Fix:** compile immutable indexed candidates locally and bound DSL complexity/remote IO.
+**Trade-off:** artifact propagation is not instantaneous and candidate indexing consumes memory;
+version readiness and last-known-good policy become operational responsibilities.
+
+### A half-loaded rollout mixes two pricing recipes
+
+**Meaning:** updating individual rule objects in place can expose an inconsistent rule set.
+**Example:** the weekend discount is from R8 while its floor remains from R7.
+**Impact:** margin protection fails and the original quote cannot be reproduced.
+**Fix:** validate/load a full immutable artifact, then atomically swap the active version;
+pin each evaluation and quote to one version.
+**Trade-off:** retain multiple versions during rollout and route to ready workers;
+emergency rollback must separately consider already issued quotes.
+
+### Real-time flexibility can bypass fairness and approvals
+
+**Meaning:** technical permission to reference a field does not make it acceptable pricing policy.
+**Example:** an author uses postal code as a proxy for a protected attribute or creates an overly broad fee.
+**Impact:** discriminatory/misleading outcomes and revenue changes with a huge blast radius.
+**Fix:** allow-listed typed fields, independent approval, impact simulation/distribution checks,
+explicit disclosure metadata where applicable, and audit of author/reason/activation.
+**Trade-off:** slower publication and legal review are deliberate safeguards; market-specific
+regulatory applicability must not be flattened into a universal flight disclosure rule.
+
+### Rolling back a rule cannot rewrite a customer's accepted quote silently
+
+**Meaning:** active policy state and existing price commitments have separate lifecycles.
+**Example:** Lena rolls back R8 after a customer receives an unexpired R8 quote.
+**Impact:** checkout unexpectedly charges more than the displayed amount.
+**Fix:** retain the pinned quote version and apply approved honor/revoke/reprice policy;
+if a new price is required, return a new quote and require consent.
+**Trade-off:** honoring a bad quote can cost margin; revocation costs trust.
+Product/Finance must choose the policy rather than the evaluator improvising it.
+
 ## 8. Architecture
 
 ```mermaid
@@ -84,6 +170,56 @@ flowchart LR
     Quote[Quote Service] --> Engine
     Engine --> Audit[Trace / Metrics]
 ```
+
+### Architecture walkthrough: publishing a recipe is not pricing a request
+
+This is a conceptual design, not a reported original HLD or fixed deployment topology.
+The author branch is control-plane work; the Quote → Engine branch is synchronous evaluation.
+Distribution is asynchronous relative to customer requests, despite most other arrows being solid.
+
+| Component / arrow | Responsibility |
+| --- | --- |
+| Author → Rule Control Plane | Create versions and run lifecycle operations with permission checks |
+| Control → Type/Conflict/Impact Validation | Check conditions/actions, units, overlaps, boundedness, and impact |
+| Validation → Immutable Registry | Record validated/approved versions and audit; registry is rule truth |
+| Registry → Compiler/Index Builder | Turn the selected version into bounded indexed evaluation structures |
+| Compiler → Signed Rule Artifact | Publish immutable content with integrity/version identity |
+| Artifact → In-memory Evaluators | Distribute, verify, load, and atomically activate a ready version |
+| Quote Service → Evaluators | Send normalized facts with one pinned policy identity |
+| Evaluator → Trace/Metrics | Record applied rule IDs/guardrails and operational/business outcomes |
+
+Approvals and rollout routing are logical responsibilities of the control plane even though
+not separate boxes. Trace storage is not the source of active rules.
+Business price commitments belong to the consuming quote service; this engine calculates adjustments.
+Audit/trace failures must have an explicit policy: avoid blocking live evaluation on a slow analytics
+sink, but retain required governance records durably in the control-plane workflow.
+
+**Happy path — publish R8, then price a room:**
+
+1. Lena drafts typed conditions/actions with explicit tier and stacking semantics.
+2. Validation checks types/overlaps/allowed attributes and runs a simulation.
+3. An authorized independent approver approves the immutable version.
+4. Compiler creates indexed signed R8; rollout waits for selected region/workers to load it.
+5. A quote request pins R8 and supplies normalized trusted facts.
+6. Evaluator selects candidates, resolves priority/exclusivity, applies compatible actions,
+   then floors/caps and currency rounding.
+7. It returns adjustments, rule IDs, personalization metadata, and guardrail result.
+8. The quote service persists its price/version; trace/metrics describe the evaluation.
+
+**Update/rollback:** R9 is a new artifact, never an in-place mutation of R8.
+Canary compares outcomes by market and readiness; a kill switch changes selected activation.
+Existing pinned quotes need their own expiry/honor/reprice rules.
+Retiring R8 from new traffic does not immediately make it safe to delete its audit/history.
+
+**Failure recovery:** control-plane downtime leaves approved loaded evaluators running.
+Corrupt/missing artifacts fail verification and never replace last known good.
+Conflicting rules block approval; a bad-but-valid active rule requires rollback and impact review.
+Rebuild artifacts from the registry after worker loss; replay simulations from pinned historical facts.
+
+**Trade-offs:** compiled local evaluation buys latency and outage independence at the cost of
+artifact/version management. A typed DSL deliberately excludes unbounded scripts and arbitrary IO.
+Readiness-aware activation avoids mixed recipes but may delay launch across a slow region.
+Approval, audit, and immutable versions are governance boundaries, not a claim that the source mandated them.
 
 ## 9. Components
 
@@ -170,6 +306,17 @@ Golden tests, property tests, conflict/overlap tests, differential old/new traff
 **How audit?** Immutable versions, author/approver, reason/ticket, simulation, rollout, and applied rule IDs.
 
 **Interviewer checkpoint:** After the rule model, pause: "May rules use customer-level attributes (personalization, which triggers EU disclosure and fairness review), or only market, channel, inventory, and demand signals?"
+
+## Learning resources
+
+Question evidence: [original prompt](https://www.hellointerview.com/community/questions/pricing-system/cmri6hc6y1o9908adc1e8n2n3?company=Agoda)
+and [specific audit](../../14-browser-source-audit.md#6-pricing-rules).
+**Technical learning, not question evidence:**
+
+- [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html): understand currency exponents when testing rounding and tiers.
+- [PostgreSQL transactions](https://www.postgresql.org/docs/current/tutorial-transactions.html): learn atomic lifecycle/audit updates for version approval and activation metadata.
+- [SRE: Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/): learn operational signals for evaluator latency and rollout incidents.
+- [EU Consumer Rights Directive](https://eur-lex.europa.eu/eli/dir/2011/83/2026-09-27/eng): study the scope/exclusions behind personalization disclosure rather than assuming all dynamic prices trigger it.
 
 ## Spoken close
 

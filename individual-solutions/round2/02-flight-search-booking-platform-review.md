@@ -8,6 +8,34 @@ Improve a supplied flight search and booking architecture, its API contracts, an
 
 **Source boundary:** [Audit of this report's Round 2 and Round 3 prompts](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture); [original-source index](../../sources.md#round-2). The 20–200 supplier count and one-hour validity belong to its Round 3 prompt; do not treat them as mandatory Round 2 constraints.
 
+## Beginner guide: Maya searches, then buys a ticket
+
+Maya searches Bangkok–Tokyo for one adult. Two suppliers return what appears to be the same flight,
+but one fare includes baggage and one does not. Maya selects an offer; the platform must check it
+again before taking payment and claiming that a ticket exists.
+
+**Actors:** Maya/client, search service, external airlines/aggregators, booking workflow,
+payment provider, and the team resolving uncertain bookings.
+**Scope:** review the existing search/booking boundaries, contracts, failure behavior, and code.
+**Excluded:** building an airline inventory system or treating the separate Round 3 constraints as requirements here.
+An existing HLD and code review are reported, but the complete supplied artifacts are not reproduced.
+The diagram below is a practice target; missing controls are hypotheses to check against the real design.
+
+**Simple goal:** fast, honest search results followed by one safely completed booking.
+Read the explained issues and section 8 walkthrough first; then the state machine/API and booking sequence.
+Return to the capacity sensitivity last: it explains when cost and quota dominate.
+
+| Term | Plain meaning in Maya's journey |
+| --- | --- |
+| Offer / provenance | A particular fare with terms / which supplier provided it |
+| Fan-out / bulkhead | Calling several suppliers / limiting one supplier's resource pool |
+| PNR / `ticket_by` | Supplier reservation record / deadline to issue its ticket |
+| Authorization / capture | Reserving payment spending capacity / actually collecting it |
+| Idempotency | Retrying the same purchase identity without another booking |
+| `UNKNOWN` / reconciliation | External outcome not yet established / investigating and repairing it |
+| Outbox / eventual consistency | Durable pending event / search copies catching up later |
+| p95 / RPO / RTO | 95th-percentile latency / permitted data loss / recovery time |
+
 ## 1. Clarifying questions
 
 - Does the supplied design own inventory or only aggregate supplier offers?
@@ -92,6 +120,63 @@ Search results return HTTP `200` with `status` (`PARTIAL`/`COMPLETE`), `supplier
 - Booking index by supplier client reference and state/age for reconciliation.
 - `UNIQUE(supplier_id, pnr)`; index `(state, ticket_by)` for the ticketing-deadline scanner.
 
+## Explained issues: review business consequences before adding boxes
+
+### Search availability is not a reservation
+
+**Meaning:** a cached offer describes what a supplier reported earlier.
+**Example:** Maya sees the last cheap seat, but another traveler buys it before Maya clicks.
+**Impact:** charging from the cache can leave a paid customer without a ticket.
+**Fix:** load the server-owned offer, reprice/revalidate, and obtain a hold if supported.
+Require consent to a new quote when the price changes.
+**Trade-off:** revalidation adds latency and a paid supplier call, but prevents false confirmation.
+
+### Waiting for every supplier couples customer latency to the slowest one
+
+**Meaning:** sequential calls or unbounded fan-out let external tails occupy the whole request.
+**Example:** nineteen suppliers answer quickly while one takes minutes.
+**Impact:** useful results are hidden and shared threads/connections fill.
+**Fix:** parallel bounded connectors with per-supplier deadlines/bulkheads; return honest
+`PARTIAL` coverage and retain valuable late work in a search session where justified.
+**Trade-off:** early results may not contain the cheapest fare; label them "cheapest found",
+and use synchronous fan-out instead of queues when only a few fast suppliers are involved.
+
+### Similar flight numbers do not establish equivalent fares
+
+**Meaning:** deduplication must compare itinerary and fare conditions, not just a displayed flight.
+**Example:** one supplier's refundable fare includes a bag; another's cheaper fare does neither.
+**Impact:** collapsing them misrepresents the product and can choose a worse offer.
+**Fix:** normalize itinerary, passengers, baggage/refund/change terms, taxes, and currency;
+keep supplier alternatives and original tokens for booking.
+**Trade-off:** stricter matching leaves more groups and requires explicit unknown-term handling.
+
+### A timeout does not mean the airline or bank did nothing
+
+**Meaning:** a response can disappear after an external mutation succeeded.
+**Example:** the supplier issues Maya's ticket, but the adapter times out before receiving the PNR result.
+**Impact:** a blind retry can issue a second ticket, and changing payment provider can create a second charge.
+**Fix:** durably record each operation identity and outcome; use `SUPPLIER_UNKNOWN` or
+`PAYMENT_UNKNOWN`, then status lookup/webhook/reconciliation before repeating an effect.
+**Trade-off:** Maya may see Processing, and support must own cases that cannot be resolved automatically.
+
+### A hold and a payment authorization each have a clock
+
+**Meaning:** neither the PNR nor the reserved payment amount lasts indefinitely.
+**Example:** queue delay exceeds `ticket_by`, while the UI still says Maya's booking is secured.
+**Impact:** the airline auto-cancels or payment expires before capture.
+**Fix:** persist both deadlines, scan pending states, and ticket/cancel with a safety margin.
+Capture only after ticketing; track a capture timeout separately from ticket success.
+**Trade-off:** proactive cancellation may lose a sale, but is safer than silently letting a hold expire.
+Void windows are supplier/settlement-dependent, not a universal same-day promise.
+
+### Code structure can hide these failures
+
+**Meaning:** supplier branches and broad exception-to-empty handling erase behavior differences.
+**Example:** a broken supplier parser returns `[]`, which QA mistakes for a valid no-flight result.
+**Impact:** reduced coverage is invisible and a new supplier changes unrelated orchestration code.
+**Fix:** injected strategy connectors with typed outcomes, transport deadlines, and contract fixtures.
+**Trade-off:** abstractions need clear ownership; keep the refactor incremental rather than building a generic framework.
+
 ## 8. Architecture
 
 ```mermaid
@@ -110,6 +195,59 @@ flowchart LR
     Booking --> Payment[Payment Gateway]
     Booking --> BDB[(Booking DB + Outbox)]
 ```
+
+### Architecture walkthrough: two paths with different promises
+
+The diagram is conceptual. Gateway/booking identity checks still apply even though the client
+arrow goes directly to Booking; it does not mean a public unauthenticated bypass.
+Boxes describe responsibilities, not a mandated service per box or a prescribed cloud deployment.
+
+| Component / arrow | What it does |
+| --- | --- |
+| Client → Gateway → Search Session Service | Validate and create/read a customer search context |
+| Search → Search Cache | Look up a matching age-labeled snapshot; the response comes back to Search |
+| Search → Supplier Planner | Decide which suppliers to query within time, coverage, cost, and quota budgets |
+| Planner → Tasks | Record bounded work; queue consumption may outlive the initiating HTTP call |
+| Tasks → Supplier Connectors → External Suppliers | Translate protocols/auth and execute isolated external calls |
+| Connectors → Normalize/Deduplicate | Interpret successful offers and preserve typed failures/completeness |
+| Normalize → Durable Results | Persist session results for reads and, if offered, reconnect/late-result handling |
+| Client → Booking Workflow | Start a separate authenticated, idempotent purchase |
+| Booking → Supplier Booking Adapter | Revalidate, hold, ticket, cancel, and query supplier status |
+| Booking → Payment Gateway | Authorize/capture/void under payment policy and stable operation identities |
+| Booking → Booking DB + Outbox | Persist transitions and pending business events together |
+
+The diagram omits result-read/cache-publication plumbing and recovery workers;
+the Search service must read durable results to return them, and booking reconciliation
+must operate on persisted pending states. These are explanatory responsibilities, not extra reported boxes.
+External suppliers own external seat/ticket truth; the local DB owns the platform workflow and idempotency.
+
+**Happy path:**
+
+1. Maya submits a search; Search canonicalizes the context and checks a valid cache entry.
+2. Missing coverage goes to Planner, then bounded tasks and isolated connectors.
+3. Responses are normalized into comparable groups and durable session results.
+4. Search returns available results with age and completeness, without waiting indefinitely.
+5. Maya selects a server-owned offer; Booking claims her request identity in its DB.
+6. The adapter revalidates and obtains a PNR hold with `ticket_by`.
+7. For the depicted platform-merchant flow, payment is authorized, the ticket issued,
+   then capture attempted; every transition/effect is durably tracked.
+8. Maya receives confirmed business status or Processing if an outcome remains unresolved.
+
+**Cancellation/update:** cancellation is a new idempotent workflow, not deletion of the booking row.
+Check the supplier's void window and fare rules, request void/cancellation, then reverse
+authorized or captured payment appropriately. Preserve pending refund/unknown states until resolved.
+A late search result updates the search session, never an already accepted booking price silently.
+
+**Failure recovery:** a task worker restarts from durable task state; duplicate results need source identity.
+Cache loss uses durable results with controlled live admission, not unlimited vendor calls.
+A booking worker restarts from its recorded step and reconciles sent-but-unanswered operations.
+A notification/event delivery failure cannot decide whether a ticket exists.
+
+**Sync versus async:** external booking steps can complete while HTTP is waiting, but the durable
+workflow must also survive beyond that request. Search task/result propagation is background work;
+GET results retrieves existing state. There is no transaction covering supplier, payment, and local DB.
+The price of isolation and resumability is session/workflow storage, eventual search freshness,
+and a more explicit Processing UX; compare that with the simpler bounded synchronous option.
 
 ## 9. Components
 
@@ -192,6 +330,18 @@ Test connector contracts, dedup arrival order, TTL boundaries, partial/total sup
 **Search cache authoritative?** Never; reprice/revalidate.
 
 **Interviewer checkpoint:** After the capacity estimate, pause: "Is ~500:1 look-to-book (≈10k booking attempts/day at 5M searches) the right scale, or is booking volume fixed at 500k/day, which makes supplier quota and cost the main design driver?"
+
+## Learning resources
+
+Question evidence: [original report](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4)
+and [Round 2/3 audit](../../14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture).
+These distinguish the review from the separate 20–200-supplier problem.
+**Technical learning, not interview evidence:**
+
+- [Saga pattern](https://microservices.io/patterns/data/saga.html): understand why supplier and payment effects need compensation/recovery rather than one database transaction.
+- [Stripe payment holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method): learn authorization/capture and expiry; supplier PNR deadlines are a separate contract.
+- [Stripe idempotent requests](https://docs.stripe.com/api/idempotent_requests): study stable retry identity and provider-specific response replay behavior.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): distinguish safe reads, mutations, and partial business results from range responses.
 
 ## Spoken close
 
