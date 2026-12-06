@@ -2,9 +2,21 @@
 
 This is the highest-value Round 2 preparation. It covers the reported supplier-bookings API, flight search/booking review, vendor search with one-hour validity, product collector, vendor-specific bookings, and internal/external hotel inventory.
 
+**These are separate interview scenarios, not successive stages of one system.** Each part below links its respective source and restates what was asked. The solutions are practice synthesis, not Agoda's internal architecture; estimates, SLOs, and technology choices are assumptions unless explicitly identified as reported constraints.
+
 ---
 
 # Part A — Master answer: external supplier bookings API
+
+**What was asked:** Let external suppliers retrieve their own Agoda bookings and changes without exposing another supplier's data or disrupting checkout writes. Review the existing external API → internal booking API → primary database path, improve its HTTP contract, pagination, authentication, rate limits, read isolation, and production testing.
+
+| Respective source | What that report contributes | Individual solution |
+| --- | --- | --- |
+| [Supplier bookings API review — LeetCode 8577055](https://leetcode.com/discuss/post/8577055/agoda-interview-experience-staff-softwar-2rqj/) | Existing supplier-pull path, `POST /getBookings`, API improvements, and production testing | [API review and testing](individual-solutions/round2/01-supplier-bookings-api-production-testing.md) |
+| [Supplier booking API and Java review — LeetCode 8292630](https://leetcode.com/discuss/post/8292630) | 10–20 suppliers, roughly 100 peak requests/minute, recent-booking/future-check-in windows, incremental sync, and Java review | [Supplier API and Java review](individual-solutions/round2/08-supplier-booking-api-java-review.md) |
+| [Vendor bookings API — Jointaro](https://www.jointaro.com/interviews/companies/agoda/experiences/senior-software-engineer-bangkok-july-16-2025-no-offer-negative-01bd1ff6/) | Each vendor retrieves its own bookings; no scale or detailed filters stated | [Vendor bookings API](individual-solutions/round2/13-vendor-bookings-api.md) |
+
+**Source boundary:** This master answer combines those related prompts. The 10–20 suppliers and request rate come specifically from LeetCode 8292630, not all three reports. See the respective [source audit](14-browser-source-audit.md#8-supplier-booking-api-and-java-review) and [source index](sources.md#round-2).
 
 ## 1. Clarify and establish invariants
 
@@ -537,6 +549,12 @@ Metrics:
 
 # Part B — Variant: vendor search service with one-hour validity
 
+**What was asked:** Improve a service that calls multiple vendors, aggregates/stores their results, and returns data valid for one hour. Discuss caching and database fallback, expiration stampedes, vendor separation, indexes, authentication, and vendor-specific code.
+
+**Respective source:** [Vendor search service — LeetCode 8540150](https://leetcode.com/discuss/post/8540150/agoda-staff-backend-interview-experience-g36h). [Individual solution](individual-solutions/round2/03-vendor-search-one-hour-cache.md) · [Source audit](14-browser-source-audit.md#3-vendor-search-service).
+
+**Source boundary:** One-hour validity is reported. Exact vendor count, traffic, stale-serving permission, and architecture below are design assumptions. Unlike Part A, the platform fetches results **from vendors**, rather than vendors fetching bookings from the platform.
+
 ## 1. Requirements and semantics
 
 A service calls several vendors, normalizes and aggregates results, stores them, and returns them. Results remain valid for one hour.
@@ -701,6 +719,17 @@ For high-volume search, object storage or a document/wide-column store may hold 
 
 # Part C — Variant: review a flight search and booking platform
 
+**What was asked:** Improve an existing flight search/booking design and its API, addressing freshness, supplier failures, pagination, downstream-call reduction, deduplication, and booking correctness. Explain QA and review the supplied code; this is not one uniquely specified greenfield architecture.
+
+| Respective source | What that report contributes | Individual solution |
+| --- | --- | --- |
+| [Flight platform review — LeetCode 8576144](https://leetcode.com/discuss/post/8576144/agoda-interview-experience-ic5-backend-l-74o4) | Round 2 existing-HLD/contracts review, external failures, QA, and supplier/HTTP code review | [Flight platform review](individual-solutions/round2/02-flight-search-booking-platform-review.md) |
+| [Improve a flight aggregator — LeetCode 8487700](https://leetcode.com/discuss/post/8487700) | Freshness, caching, pagination, batching, deduplication, authentication, and double-booking prevention | [Improve flight aggregator](individual-solutions/round2/09-improve-flight-aggregator.md) |
+| [Flight booking platform — Reddit](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda) | Contention, payments, failures, and synchronization with aggregators | [Flight booking system](individual-solutions/round2/11-flight-booking-system.md) |
+| [Booking/data-fetching review — LeetCode 7082771](https://leetcode.com/discuss/interview-experience/7082771) | Existing architecture, REST/authentication, code review, and QA | [Booking/data-fetching review](individual-solutions/round2/12-booking-data-fetching-design-code-review.md) |
+
+**Source boundary:** These are related review prompts with different emphasis. The 20–200 suppliers and one-hour validity in LeetCode 8576144 belong to its separate Round 3 question, covered in [the flight aggregation solution](individual-solutions/round3/01-flight-search-20-200-suppliers.md), not mandatory constraints for every review here. See the [source audit](14-browser-source-audit.md#2-ic5-flight-platform-and-20200-supplier-architecture).
+
 ## Search path
 
 - Normalize request and form a canonical key.
@@ -764,6 +793,12 @@ POST /v1/bookings/{id}/cancellations
 
 # Part D — Variant: e-commerce product collector for 100+ vendors
 
+**What was asked:** Given a product ID, fetch and aggregate product information from 100+ vendors; the data expires every hour.
+
+**Respective source:** [Product information collector — Hello Interview](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda). [Individual solution](individual-solutions/round2/10-ecommerce-product-collector.md) · [Source audit](14-browser-source-audit.md#10-product-data-aggregator).
+
+**Source boundary:** The vendor count and hourly expiry are stated. Scheduled ingestion, entity resolution, crawling policies, and storage choices below are proposed implementation decisions, not additional source requirements.
+
 The architecture is the same supplier platform with a different key and freshness policy.
 
 ## Key differences
@@ -805,6 +840,12 @@ Use adaptive refresh:
 
 # Part E — Variant: hotel inventory aggregation
 
+**What was asked:** Design a scalable, fault-tolerant hotel inventory lookup combining internal Agoda data and external hotel providers.
+
+**Respective source:** [Hotel inventory aggregation — LeetCode 6859065](https://leetcode.com/discuss/interview-experience/6859065). [Individual solution](individual-solutions/round2/14-hotel-inventory-aggregation.md) · [Source audit](14-browser-source-audit.md#14-hotel-inventory-aggregation).
+
+**Source boundary:** This was a Senior platform-round report; its Round 3 was culture fit. No vendor count or refresh interval was stated. Authoritative owned-inventory reservation below is a clarifying variant, not an explicitly reported requirement.
+
 Clarify whether this is **search availability** or **authoritative inventory management**.
 
 For aggregation:
@@ -839,6 +880,8 @@ See `07-round3-booking-and-flash-sales.md` for the full availability/booking dee
 ---
 
 # Part F — Evolution and migration answer
+
+**Practice synthesis:** This is a proposed migration strategy for the preceding scenarios, not a separate reported interview prompt or a source-prescribed rollout.
 
 An interviewer may reward a safe sequence more than a perfect final diagram.
 
