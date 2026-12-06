@@ -50,28 +50,207 @@ Suppose the supplied design is:
 Supplier -> External API -> Internal Booking API -> Primary Booking DB
 ```
 
-Prioritize findings:
+Prioritize findings by business impact, not by how many technologies are missing. Use a fictional supplier, Sunrise Hotels (`S17`), throughout the examples below.
+
+**Evidence boundary:** The supplier-pull path, shared internal booking path, and `POST /getBookings` are reported. The source does not reproduce the complete original diagram, implementation, schema, or controls. Missing controls, offset pagination, direct schema exposure, and single-instance deployment below are **risks to investigate**, not confirmed properties of the supplied system. In an interview, say "If this control is absent..." and ask for evidence before declaring a defect.
 
 ### Critical
 
-- A caller-provided `supplier_id` may enable cross-tenant data access.
-- `POST /getBookings` misrepresents a safe read and impairs normal HTTP caching/observability semantics.
-- External traffic shares the same API/database path as checkout writes, so an external spike can affect revenue-critical booking creation.
-- No stable pagination/synchronization contract can skip or duplicate changing rows.
-- Missing authentication, authorization, field filtering, audit, and rate limits.
+#### 1. A caller-provided `supplier_id` may enable cross-tenant access
+
+**Meaning:** A request parameter is an assertion from the caller, not proof of ownership. Sunrise may legitimately request `supplier_id=S17`, but it can also change the parameter to another supplier's ID.
+
+```http
+GET /bookings?supplier_id=S18
+Authorization: Bearer <token belonging to S17>
+```
+
+**Impact:** If the API trusts that parameter, Sunrise can read another partner's bookings or guest information. Authentication alone does not prevent this: a valid token proves who the caller is, not that it owns every requested record.
+
+**Fix:** Derive the allowed supplier identity from the validated token or trusted partner mapping. If the URL retains a supplier ID, authorize it against that identity. Include the authorized supplier in every database predicate, cache key, and cursor validation; apply the same check when retrieving a single booking by ID. Test with an S17 token requesting an S18 booking and an S18 cursor.
+
+**What to investigate:** Where is the tenant identity established, and can any query, cache lookup, or cursor bypass it? A supplier ID in a URL is not itself a vulnerability; trusting it without authorization is.
+
+#### 2. `POST /getBookings` does not communicate a safe read
+
+**Meaning:** "Give me my bookings" retrieves state rather than intentionally creating, cancelling, or changing a booking. HTTP calls this a safe operation; incidental access logging is fine.
+
+```http
+GET /v1/bookings?checkin_from=2026-12-01&checkin_to=2026-12-31
+```
+
+**Impact:** GET communicates safe, idempotent retrieval to clients and intermediaries. Generic tooling cannot assume an arbitrary POST is retry-safe because POST may create something. GET also fits conventional caching, conditional requests, and read/write traffic classification. POST can still be logged and monitored, and its responses can be cacheable under specific HTTP rules, but common cache support is less straightforward, especially with body-based filters.
+
+**Fix:** Use GET for ordinary bounded retrieval. POST is reasonable for complex search criteria or creating an asynchronous search/export job, with an explicit contract. Do not put authenticated booking responses into an unsafe shared cache just because the method is GET; use private/no-store policies or a deliberately tenant-isolated application cache as appropriate.
+
+**Severity nuance:** Method choice alone is usually a contract-quality issue, not as severe as data leakage or lost bookings. It belongs in the early API review, but do not claim POST automatically corrupts data, prevents caching, or makes observability impossible.
+
+#### 3. External reads share the checkout API/database path
+
+**Meaning:** Both the supplier's booking-list request and the customer's booking creation use the same internal service and database resources.
+
+```text
+Supplier reads -> Internal Booking API -> shared database
+Checkout writes -> Internal Booking API -> shared database
+```
+
+**Example:** Sunrise repeatedly downloads a large historical window. Its reads consume connection-pool slots, CPU, I/O, and service threads. Even with MVCC reducing read/write locking, those resources are still shared.
+
+**Impact:** Customer bookings may slow down or fail because of an external client's traffic. This is revenue-critical failure coupling, not merely a slow supplier API. Modest request counts are not reassuring if individual queries are expensive.
+
+**Fix:** Immediately bound queries, reserve capacity, and isolate external request/concurrency pools. A monitored read replica can offload reads as an initial step; a dedicated supplier read model provides stronger workload and schema separation. Both require an explicit freshness contract. A replica alone does not remove internal API coupling or every shared failure domain.
+
+**What to investigate:** Which pools and resources are shared? What happens to checkout latency during a supplier load spike? Never silently fail over all external reads to the primary during a replica outage.
+
+#### 4. An unstable synchronization contract can lose booking changes
+
+**Meaning:** Pagination asks "How do I get the next page?" Synchronization additionally asks "How do I know I have processed every change through a checkpoint?" A moving list of current bookings does not automatically answer the second question.
+
+**Example:** Sunrise downloads page 1, a booking changes before page 2, and its position moves across the page boundary. A simple timestamp checkpoint can also miss a later-visible change with the same timestamp or a transaction that commits after the client advances its checkpoint.
+
+**Impact:** Sunrise can miss a new reservation, date amendment, or cancellation. A guest may arrive without a corresponding hotel reservation, or a cancelled room may remain blocked. Duplicate delivery is acceptable only when the client can identify and apply it safely.
+
+**Fix:** Use an immutable, commit-ordered change feed for incremental sync, with a fixed upper watermark for each pass and an opaque tenant-bound cursor. Include booking identity, version, and operation. The client applies a page durably before advancing its checkpoint and deduplicates replayed changes. Define retention, cursor expiration, and snapshot/resync recovery.
+
+**What to investigate:** Can a committed change appear behind an already-issued checkpoint? What happens after a timeout or cancellation? A signed cursor protects token integrity; it does not by itself make the underlying traversal stable. Section 4 covers the sequence/commit-order trap in detail.
+
+#### 5. Missing identity, permissions, field filtering, audit, or rate limits
+
+These are different controls, not synonyms:
+
+| Control | Question it answers | Example failure if absent | Minimal response |
+| --- | --- | --- | --- |
+| Authentication | Who is calling? | An anonymous or forged client requests bookings | Validate partner credentials/tokens, issuer, audience, expiry, and revocation policy |
+| Authorization | What may this caller do/read? | An authenticated supplier reads another supplier's records or invokes an ungranted operation | Enforce tenant ownership and operation scopes on every access |
+| Field filtering | Which fields may leave the platform? | A valid partner receives internal fraud data or unnecessary guest information | Explicitly allowlist external response fields and approved guest data |
+| Audit | Can we trace access and investigate misuse? | Nobody can establish which partner retrieved a sensitive booking | Record partner identity, operation, outcome, time, and correlation ID; avoid logging tokens or full guest payloads |
+| Rate limits | How much load may this caller impose? | A buggy poller floods the service or monopolizes capacity | Enforce per-partner request/concurrency limits and return `429` with a documented retry policy |
+
+**Impact:** Depending on the missing control, the consequence is unauthorized disclosure, untraceable access, or service disruption. Rate limits alone do not cap query cost, so also apply range, page-size, and execution limits.
+
+**What to investigate:** Ask where each control is enforced and how it is tested. The starting diagram does not prove that all five are absent.
 
 ### High
 
-- Unbounded queries over large date ranges.
-- Offset pagination degrades at depth and changes under concurrent writes.
-- Direct schema coupling exposes internal booking changes to external partners.
-- No lag/freshness signal, tombstone handling, retry contract, or reconciliation.
-- A single API instance/database is a failure and scaling bottleneck.
+#### 6. Unbounded queries over large date ranges
+
+**Meaning:** The API accepts a date window, page size, or execution cost without meaningful bounds.
+
+```http
+GET /v1/bookings?updated_after=2010-01-01&updated_before=2026-12-31
+```
+
+**Impact:** A 16-year request can scan, join, or sort a large history; returning all matches also consumes network bandwidth and application memory. Long queries occupy connections and can interfere with checkout on a shared store. A `LIMIT 100` response is not sufficient if the database must inspect millions of entries to find or sort those 100.
+
+**Fix:** Validate ordered date ranges, maximum windows, and page sizes; enforce database timeouts and bounded concurrency. Use indexes aligned with the tenant predicate and traversal, such as `(supplier_id, updated_at, booking_id)` for matching queries. Require an asynchronous export for legitimate large historical downloads. Example limits such as a 24-hour update window and 500-row page are policy choices, not source-stated requirements.
+
+**What to investigate:** Inspect query plans and representative worst-case ranges, not just response size. Do filters permit selective indexed access, and can cancellation propagate to the database?
+
+#### 7. Offset pagination becomes expensive and shifts under writes
+
+**Meaning:** Offset pagination skips a number of matching rows before returning the next page.
+
+```sql
+SELECT booking_id
+FROM bookings
+WHERE supplier_id = :authorized_supplier
+ORDER BY booking_id
+LIMIT 100 OFFSET 1000000;
+```
+
+**Depth problem:** The database commonly traverses/discards about one million matching entries to return 100. An index helps access and ordering but generally does not make arbitrary offsets a direct jump.
+
+**Concurrent-write example:** The ordered list is `B1, B2, B3, B4, B5, B6`. Page 1 returns `B1, B2, B3`. If B2 is deleted before page 2, the list becomes `B1, B3, B4, B5, B6`; `OFFSET 3` now returns `B5, B6`, silently skipping B4. An insertion before the boundary can instead cause a duplicate.
+
+**Fix:** For ordinary browsing, use indexed keyset pagination: "continue after the last ordered key," with a unique tie-breaker.
+
+```sql
+SELECT booking_id
+FROM bookings
+WHERE supplier_id = :authorized_supplier
+  AND booking_id > :last_booking_id
+ORDER BY booking_id
+LIMIT 100;
+```
+
+**Boundary:** Keyset pagination avoids the positional shift above with stable keys, but is not automatically a snapshot when records or filter membership change. Use a real snapshot for strict browse consistency, or the immutable change feed for synchronization. This is a specific pagination mechanism behind finding 4's broader sync-contract risk.
+
+#### 8. Direct schema coupling exposes internal changes to partners
+
+**Meaning:** The API directly serializes internal database/entity objects rather than translating them into a stable external response model.
+
+**Example:** A supplier depends on `status_code: 2`. An internal refactor changes it to `booking_state: "CONFIRMED"`. If the response mirrors that refactor, the supplier's parser breaks even though the business meaning did not change. Automatically serialized objects can also reveal newly added internal-only fields.
+
+**Impact:** Internal migrations become partner-breaking changes; accidental data exposure and partner upgrade coordination make routine refactoring risky.
+
+**Fix:** Define an explicit supplier-safe DTO/serializer and map internal values into it:
+
+```json
+{
+  "booking_id": "B101",
+  "status": "CONFIRMED"
+}
+```
+
+Allowlist fields, define stable status meanings, and test the published contract against internal schema changes. Version intentional incompatible external changes rather than leaking them through automatically.
+
+**What to investigate:** Does the response use a deliberately maintained contract or an internal entity serializer? A separate database is not required to create this boundary; a DTO can solve schema coupling, while a dedicated read store additionally isolates workload.
+
+#### 9. No freshness signal, tombstones, retry contract, or reconciliation
+
+These address four different ways a supplier's local copy can become wrong:
+
+| Mechanism | Example problem | Required behavior |
+| --- | --- | --- |
+| Lag/freshness signal | A booking was confirmed at 10:00, but a delayed read model still shows older state at 10:05 | Expose a meaningful projection watermark/time, monitor lag, and serve or reject according to the stated freshness contract; HTTP `200` alone does not prove freshness |
+| Tombstones/change operations | A cancelled/deleted booking simply vanishes, so the supplier never removes its local reservation | Emit an explicit cancellation state or deletion operation with booking identity/version; preserve it through the supported replay window |
+| Retry contract | The response is lost, leaving the supplier unsure which page was received/applied | Permit replay from the last durable checkpoint, document retryable errors/backoff, and provide stable identifiers for deduplication |
+| Reconciliation | A projector bug or prolonged outage leaves missing records despite successful API calls | Periodically compare authoritative and derived state using consistent cutoffs, identities, versions, and checksums; investigate and repair discrepancies |
+
+**Impact:** A service can appear healthy while supplying stale or incomplete business data. Cancellation is not necessarily physical deletion: keep the auditable cancelled state and notify the supplier explicitly.
+
+**Fix:** Make freshness and recovery part of the external contract, not just internal dashboards. Retain tombstones long enough for supported offline clients; when a client falls behind retention, require a documented resync instead of silently presenting an incomplete feed.
+
+#### 10. A single API instance or unprotected database is a failure bottleneck
+
+**Meaning:** If the supplier API has one serving instance, its process or host failure can stop all partner reads. If the database has no suitable availability/failover arrangement, its failure can stop reads and booking writes.
+
+**Impact:** Deployments, host failures, and resource saturation become outages. One instance also has a finite request/concurrency capacity, but the reported request rate alone does not prove it is undersized.
+
+**Fix:** Run stateless API instances behind a load balancer, use health/readiness checks and bounded graceful shutdown, and provide database redundancy, backups, and tested recovery appropriate to the SLO. Keep cursors portable across instances. Document failover lag, recovery time, and any allowed data loss; prevent two primaries from accepting conflicting writes.
+
+**What to investigate:** A diagram with one database icon may represent a highly available cluster, not one physical server. Verify deployment topology first. Replication addresses availability/read capacity, while sharding addresses distribution of data/write load; do not prescribe sharding merely because a database is drawn as one box.
 
 ### Medium
 
-- No cache policy, request quotas, SLOs, dashboards, versioning, or rollout strategy.
-- No data lifecycle, partitioning, or archive policy.
+#### 11. Missing cache, quota, operational, and evolution policies
+
+These omissions often cause slower-moving reliability problems rather than an immediate correctness failure, although unsafe caching or an incompatible rollout can become critical.
+
+| Policy | Why it matters in this scenario | Concrete response |
+| --- | --- | --- |
+| Cache policy | An unspecified cache may return stale cancellations or reuse one supplier's response for another | Define whether caching is needed, tenant/filter-complete keys, freshness/invalidation, retention, stampede protection, and outage behavior; no cache is a valid initial choice |
+| Request quotas | A partner can stay below a short-term rate limit yet consume disproportionate daily service capacity | Define contractual per-period budgets and per-partner fairness; distinguish daily caps from per-second rate smoothing and coordinate enforcement across instances |
+| SLOs | "Fast and reliable" does not tell us when a stale feed is unacceptable | Set measurable availability, latency, and change-freshness objectives with the owning team and partners |
+| Dashboards/alerts | Low HTTP error rates can hide feed lag, missing cancellations, or one supplier monopolizing resources | Track per-partner latency/errors, throttling, pool saturation, projection lag, sync failures, reconciliation discrepancies, and checkout impact; alert on actionable symptoms |
+| Versioning | Partners cannot necessarily upgrade at the same time as internal services | Keep compatible changes additive where safe, document field/status semantics, and publish deprecation/migration plans for incompatible changes |
+| Rollout strategy | A new read model can serve wrong results immediately if everyone switches at once | Shadow/compare responses with freshness accounted for, reconcile data, canary selected partners, define stop/rollback gates, and expand gradually |
+
+**What to investigate:** Which policies already exist at the gateway, service, database, or partner-contract level? Do not add Redis or another API version just to tick a box. Address measured needs and define ownership.
+
+#### 12. Missing data lifecycle, partitioning, or archive policy
+
+**Meaning:** Booking history and change events grow continuously, but the system has no explicit rules for active retention, older data, deletion, replay, or recovery.
+
+**Example:** Years of change history stay in the hot serving tables. Indexes, backups, maintenance, and historical scans grow, even though normal supplier sync only needs a recent replay window.
+
+**Impact:** Storage costs, query latency, maintenance time, and recovery time increase. Deleting history indiscriminately creates a different risk: offline suppliers can lose changes, while retaining personal data indefinitely can violate approved retention requirements.
+
+**Fix:** Define hot-feed retention, supported offline/resync windows, archival access, audit retention, and approved personal-data deletion rules. Consider time partitions when data volume and access patterns justify them; partitioning is not mandatory at the reported QPS. Keep indexes aligned with tenant queries and ensure retention jobs do not remove changes or tombstones still promised to clients.
+
+**Recovery boundary:** An expired checkpoint must trigger an explicit resync from a consistent snapshot plus subsequent changes. Cold storage is not a backup unless its recovery guarantees meet that role; test backup restoration and archive retrieval separately.
+
+**What to investigate:** How long can a supplier be offline, which old records must remain accessible, and how do those promises interact with privacy and disaster recovery? Choose retention before promising unlimited replay.
 
 ## 3. External API contract
 
