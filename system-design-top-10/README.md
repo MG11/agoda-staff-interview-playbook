@@ -10,7 +10,7 @@ Ten system-design questions in the order I'd study them. Each answer fits one 60
 |---|---|---|---|---|---|
 | 1 | Flight search across 20–200 suppliers | **A** | Oct 2026, IC5 Backend Lead, and Jul 2026, Staff, Bangkok; both Round 3 | Two first-hand reports of the core travel problem | [Read](01-flight-search-aggregation.md) |
 | 2 | Ticket and concert booking flash sale | **A** | Aug 2025, Staff, Bangkok, architecture round | The clearest test of correct booking under heavy load | [Read](02-ticket-booking-flash-sale.md) |
-| 3 | Payment gateway for 10 million daily users | **A** | Aug 2026, Staff, Bangkok, Round 3 | Tests what you do when a payment result is unknown | Not written yet |
+| 3 | Payment gateway for 10 million daily users | **A** | Aug 2026, Staff, Bangkok, Round 3 | Tests what you do when a payment result is unknown | [Read](03-payment-gateway-10m-dau.md) |
 | 4 | Order orchestration | **B** | Jul 2026, Staff, round not stated | Joins inventory, payment and suppliers in one workflow | Not written yet |
 | 5 | Hotel reservation and inventory search | **B** | Jun 2025, Senior, platform round | Agoda's main product; date ranges behave differently from seats | Not written yet |
 | 6 | Multi-region failover and replication | **C** | A third-party guide only | Weakest evidence, but it decides the recovery section of every other answer | Not written yet |
@@ -31,15 +31,15 @@ Every timed section has the same three parts:
 - **Board** is what you write or draw. The JSON, SQL and tables are complete so that you can revise from them. In the interview, write about half.
 - **Decision** is the point the section must leave behind. If you run short of time, say only this.
 
-The **workload check** under each agenda counts the spoken words and estimates the writing time. It exists so that "60 minutes" is a claim you can check. Practise with a timer once; your own pace may differ.
+The **workload check** under each agenda counts the spoken words and estimates the writing time. It exists so that "60 minutes" is a claim you can check. Practice with a timer once; your own pace may differ.
 
 The **revision appendix** is outside the 60 minutes. Use it for deeper questions, and read it the day before.
 
 All traffic numbers, targets and product choices are practice assumptions unless the answer says a report stated them. In the interview, say "I'll assume" and then ask.
 
-## Also practise: comparing two designs
+## Also practice: comparing two designs
 
-One first-hand Staff report from Bangkok describes a Round 3 that compared supplied architectures, found bottlenecks and then designed an undisclosed product. It isn't one of the ten because there is no named system to design. Practise it after question 3 with [Compare architectures](../individual-solutions/round3/07-compare-architectures.md).
+One first-hand Staff report from Bangkok describes a Round 3 that compared supplied architectures, found bottlenecks and then designed an undisclosed product. It isn't one of the ten because there is no named system to design. Practice it after question 3 with [Compare architectures](../individual-solutions/round3/07-compare-architectures.md).
 
 ## Diagrams
 

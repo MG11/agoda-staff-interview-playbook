@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="770" viewBox="0 0 1500 770" role="img" aria-labelledby="t d" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="770" viewBox="0 0 1500 770" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
 <title id="t">Flight search: a search is a stored run that improves while suppliers answer</title>
 <desc id="d">Client to gateway to Search API to session database and outbox, relay to one queue per supplier, connector pools to suppliers, answers to a results topic, aggregator to result store and Redis, results gateway streams to the client.</desc>
 <defs>

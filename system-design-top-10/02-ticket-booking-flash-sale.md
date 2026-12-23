@@ -6,7 +6,7 @@
 > - **Weaker:** two Staff entries on Hello Interview from June and July 2026, round not stated. See the [evidence ledger](evidence.md#2-ticket-and-concert-booking-flash-sale).
 > - **Assumed here:** the crowd size, ticket count, hold time, draw rule, latency targets and every product name.
 
-**Prompt to practise:** Design a system that sells concert tickets, both numbered seats and standing places, when millions of people arrive in the same minute. Never sell a ticket twice.
+**Prompt to practice:** Design a system that sells concert tickets, both numbered seats and standing places, when millions of people arrive in the same minute. Never sell a ticket twice.
 
 **The answer in one line:** a waiting room limits how many people may try, and one short database transaction decides who gets each ticket.
 
@@ -115,7 +115,7 @@ I'd load-test one database at 2,000 hold attempts a second. A buyer tries about 
 
 ## 6. APIs [16–20 min | 4 min]
 
-**Say:** Joining returns a place, which is a number between 0 and 1. The cursor is one small public file that says how far the queue has moved. The browser compares the two by itself, so a million checks a second never reach us. The hold call needs a pass and an idempotency key. It returns every seat or none, and on a conflict it suggests neighbours. The client never sends a price.
+**Say:** Joining returns a place, which is a number between 0 and 1. The cursor is one small public file that says how far the queue has moved. The browser compares the two by itself, so a million checks a second never reach us. The hold call needs a pass and an idempotency key. It returns every seat or none, and on a conflict it suggests neighbors. The client never sends a price.
 
 **Board:**
 
@@ -195,7 +195,7 @@ The cursor is also a number. If your place is below it, you may enter. The contr
 
 ### B. The hold transaction (3 min)
 
-**Say:** The transaction does three things: check the account's limit, take the seats, and save the hold. I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbours, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell.
+**Say:** The transaction does three things: check the account's limit, take the seats, and save the hold. I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell.
 
 **Board:**
 
@@ -392,7 +392,7 @@ Expiry must return places to the bucket they came from. That's why `hold_item` s
 
 **If asked:** "You're on call for this sale. What's on your screen, and when do you stop it?"
 
-**Answer to speak:** I'd watch five numbers: people waiting and admitted each second, hold conflicts, p95 hold time, unknown payments with their oldest age, and the capacity check. Most problems need less admission, not a stop, so the controller slows down by itself first. I'd pause the whole sale in three cases: the capacity check fails, payments stop returning definite results, or the database is failing over. Pausing is safe, because it only stops the cursor. People keep their places, holds are extended, and people who are paying can finish. One person owns that button, and we practise using it before the sale.
+**Answer to speak:** I'd watch five numbers: people waiting and admitted each second, hold conflicts, p95 hold time, unknown payments with their oldest age, and the capacity check. Most problems need less admission, not a stop, so the controller slows down by itself first. I'd pause the whole sale in three cases: the capacity check fails, payments stop returning definite results, or the database is failing over. Pausing is safe, because it only stops the cursor. People keep their places, holds are extended, and people who are paying can finish. One person owns that button, and we practice using it before the sale.
 
 **Deeper explanation:**
 
@@ -427,13 +427,13 @@ One trace ID follows a buyer from the queue to the ticket. When someone says "I 
 
 A second provider is used only for **new** attempts. An attempt with an unknown result stays with its first provider until it is settled.
 
-**Trade-off and limits:** Staggered openings need the organisers to agree, so that's a business conversation before it's a technical one.
+**Trade-off and limits:** Staggered openings need the organizers to agree, so that's a business conversation before it's a technical one.
 
 **Likely cross-question:** "Could two regions sell the same concert to be closer to fans?" I'd give each region its own fixed share, for example 60,000 and 40,000 tickets, and move unsold tickets with an explicit transfer. Selling the same seat from both regions would need a cross-region agreement on every hold.
 
 ## Sources and provenance
 
-- **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorised browser session. Details and limits are in the [evidence ledger](evidence.md#2-ticket-and-concert-booking-flash-sale).
+- **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorized browser session. Details and limits are in the [evidence ledger](evidence.md#2-ticket-and-concert-booking-flash-sale).
 - **Already in this playbook:** [the longer booking chapter](../07-round3-booking-and-flash-sales.md), [the ticket walkthrough](../individual-solutions/round3/02-ticket-booking-system.md) and [the concert walkthrough](../individual-solutions/round3/08-concert-booking-flash-sale.md). This answer keeps the concert page's crowd of 5 million people for 100,000 tickets, and its rule that an order is confirmed only after the money is captured.
 - **Checked while writing (23 December 2026):** the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html) for `FOR UPDATE NOWAIT`, and [Stripe's page on cancelling a payment intent](https://docs.stripe.com/api/payment_intents/cancel): once it is cancelled, it makes no further charges, but a payment that is still processing usually can't be cancelled.
 - **My own reasoning:** the computed place, the cursor, the settle-then-release rule, the numbers and the follow-up answers. None of it describes Agoda's real system.

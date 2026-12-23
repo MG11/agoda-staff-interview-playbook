@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1116" viewBox="0 0 1500 1116" role="img" aria-labelledby="t d" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1116" viewBox="0 0 1500 1116" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
 <title id="t">Flight search: from request to live offers, then a lost stream</title>
-<desc id="d">Solid line: call. Grey line: response. Dashed line: asynchronous message. Times and IDs are examples.</desc>
+<desc id="d">Solid line: call. Gray line: response. Dashed line: asynchronous message. Times and IDs are examples.</desc>
 <defs>
 <marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
 <marker id="r" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#7B8794"/></marker>
 </defs>
 <rect width="1500" height="1116" fill="#FFFFFF"/>
 <text x="30" y="38" font-size="25" font-weight="bold" fill="#17222E">Flight search: from request to live offers, then a lost stream</text>
-<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Grey line: response. Dashed line: asynchronous message. Times and IDs are examples.</text>
+<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Gray line: response. Dashed line: asynchronous message. Times and IDs are examples.</text>
 <rect x="14" y="724" width="1472" height="324" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
 <path d="M88.0 150V1060" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="u" x="14.2" y="92" width="147.5" height="58" rx="8" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>

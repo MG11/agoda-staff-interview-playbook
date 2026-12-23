@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="800" viewBox="0 0 1500 800" role="img" aria-labelledby="t d" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="800" viewBox="0 0 1500 800" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
 <title id="t">Ticket flash sale: the waiting room limits people, the database protects tickets</title>
 <desc id="d">Fans load pages and the queue cursor from the CDN, pass the bot filter and waiting room, then the booking API holds seats in the event database and charges through the payment service. Timer workers release or resolve holds. The outbox feeds ticket and email workers.</desc>
 <defs>

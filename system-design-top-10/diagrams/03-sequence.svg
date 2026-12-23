@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="970" viewBox="0 0 1500 970" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
+<title id="t">Payment: authorize, capture, and a capture whose answer is lost</title>
+<desc id="d">Solid line: call. Gray line: response. Dashed line: asynchronous message. op_1 and op_2 are our operation IDs, sent to the provider as keys.</desc>
+<defs>
+<marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
+<marker id="r" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#7B8794"/></marker>
+</defs>
+<rect width="1500" height="970" fill="#FFFFFF"/>
+<text x="30" y="38" font-size="25" font-weight="bold" fill="#17222E">Payment: authorize, capture, and a capture whose answer is lost</text>
+<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Gray line: response. Dashed line: asynchronous message. op_1 and op_2 are our operation IDs, sent to the provider as keys.</text>
+<rect x="14" y="533" width="1472" height="369" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
+<path d="M130.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="a" x="15.0" y="92" width="230.0" height="58" rx="8" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="130.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Booking service</text>
+<path d="M378.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="g" x="263.0" y="92" width="230.0" height="58" rx="8" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="378.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Payment API</text>
+<path d="M626.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="d" x="511.0" y="92" width="230.0" height="58" rx="8" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<text x="626.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Payment DB</text>
+<path d="M874.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="p" x="759.0" y="92" width="230.0" height="58" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
+<text x="874.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Card provider</text>
+<path d="M1122.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="w" x="1007.0" y="92" width="230.0" height="58" rx="8" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="1122.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Webhook receiver</text>
+<path d="M1370.0 150V914" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="s" x="1255.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="1370.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Settler</text>
+<rect x="20" y="537" width="511.7" height="21" fill="#FFF9F5"/><text x="26" y="553" font-size="15.5" font-weight="bold" fill="#9C3A31">FAILURE: the provider takes the money, but its reply to step 9 is lost</text>
+<rect x="123.1" y="176.0" width="261.9" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 200H378.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="254.0" y="193.0" text-anchor="middle" font-size="14.5" fill="#17222E">1. POST /payments + Idempotency-Key</text>
+<rect x="392.2" y="211.0" width="219.6" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 252H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="502.0" y="228.0" text-anchor="middle" font-size="14.5" fill="#17222E">2. one transaction: key, payment,</text>
+<text x="502.0" y="245.0" text-anchor="middle" font-size="14.5" fill="#17222E">op_1 AUTHORIZE = PENDING</text>
+<rect x="545.4" y="263.0" width="161.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 287H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="626.0" y="280.0" text-anchor="middle" font-size="14.5" fill="#17222E">3. authorize, key = op_1</text>
+<rect x="531.9" y="298.0" width="188.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M874.0 322H378.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<text x="626.0" y="315.0" text-anchor="middle" font-size="14.5" fill="#17222E">4. approved, valid for 7 days</text>
+<rect x="396.3" y="333.0" width="211.5" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 374H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="502.0" y="350.0" text-anchor="middle" font-size="14.5" fill="#17222E">5. op_1 SUCCEEDED,</text>
+<text x="502.0" y="367.0" text-anchor="middle" font-size="14.5" fill="#17222E">payment AUTHORIZED, outbox</text>
+<rect x="181.7" y="385.0" width="144.6" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 409H130.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<text x="254.0" y="402.0" text-anchor="middle" font-size="14.5" fill="#17222E">6. 201 AUTHORIZED</text>
+<rect x="137.0" y="420.0" width="234.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 444H378.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="254.0" y="437.0" text-anchor="middle" font-size="14.5" fill="#17222E">7. room confirmed: POST /captures</text>
+<rect x="396.9" y="455.0" width="210.3" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 479H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="502.0" y="472.0" text-anchor="middle" font-size="14.5" fill="#17222E">8. op_2 CAPTURE = PENDING</text>
+<rect x="551.1" y="490.0" width="149.9" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 514H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="626.0" y="507.0" text-anchor="middle" font-size="14.5" fill="#17222E">9. capture, key = op_2</text>
+<rect x="428.5" y="565.0" width="147.0" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 606H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="502.0" y="582.0" text-anchor="middle" font-size="14.5" fill="#17222E">10. op_2 UNKNOWN,</text>
+<text x="502.0" y="599.0" text-anchor="middle" font-size="14.5" fill="#17222E">check again in 10 s</text>
+<rect x="176.5" y="617.0" width="155.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 641H130.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<text x="254.0" y="634.0" text-anchor="middle" font-size="14.5" fill="#17222E">11. 202 PROCESSING</text>
+<rect x="889.4" y="652.0" width="217.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M874.0 676H1122.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="998.0" y="669.0" text-anchor="middle" font-size="14.5" fill="#17222E">12. signed event: captured, op_2</text>
+<rect x="669.5" y="687.0" width="409.0" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1122.0 728H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="874.0" y="704.0" text-anchor="middle" font-size="14.5" fill="#17222E">13. one transaction: event ID saved once, op_2 SUCCEEDED,</text>
+<text x="874.0" y="721.0" text-anchor="middle" font-size="14.5" fill="#17222E">CAPTURED, balanced ledger entries, outbox</text>
+<rect x="859.2" y="739.0" width="277.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1370.0 763H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="998.0" y="756.0" text-anchor="middle" font-size="14.5" fill="#17222E">14. which operations are still UNKNOWN?</text>
+<rect x="1017.8" y="774.0" width="208.3" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1370.0 815H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="1122.0" y="791.0" text-anchor="middle" font-size="14.5" fill="#17222E">15. no event yet? look up op_2,</text>
+<text x="1122.0" y="808.0" text-anchor="middle" font-size="14.5" fill="#17222E">or resend with the same key</text>
+<rect x="768.5" y="826.0" width="459.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1370.0 850H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="998.0" y="843.0" text-anchor="middle" font-size="14.5" fill="#17222E">16. same conditional update; if the event came first, it changes nothing</text>
+<rect x="182.0" y="861.0" width="392.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 885H130.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="378.0" y="878.0" text-anchor="middle" font-size="14.5" fill="#17222E">17. outbox: payment captured, sent through the events topic</text>
+<g font-size="14" fill="#46535F"><path d="M30 945h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="950">synchronous call</text><path d="M218 945h42" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/><text x="270" y="950">response</text><path d="M356 945h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="408" y="950">asynchronous message</text></g>
+</svg>

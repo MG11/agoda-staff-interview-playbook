@@ -2,7 +2,7 @@
 
 This page answers three questions: who reported each prompt, when, and what the report does **not** say. The [priority list](README.md) is a study order. This page is the history, and the two are kept apart on purpose.
 
-All pages below were read on 23 December 2026 in an authorised browser session. They are anonymous candidate reports or third-party guides. None of them is official Agoda information. This page summarises them and copies no solution text.
+All pages below were read on 23 December 2026 in an authorized browser session. They are anonymous candidate reports or third-party guides. None of them is official Agoda information. This page summarizes them and copies no solution text.
 
 ## Evidence grades
 
@@ -112,7 +112,7 @@ Nothing found was dropped silently. Each prompt below has a reason and a place t
 
 | Prompt | Source and grade | Why it is not in the ten | Where to prepare it |
 |---|---|---|---|
-| Compare two supplied architectures | Reddit 1o157jc, A | First-hand Round 3 at Staff level, so do practise it. It is an exercise format with no named product, not a system to design | [Compare architectures](../individual-solutions/round3/07-compare-architectures.md) |
+| Compare two supplied architectures | Reddit 1o157jc, A | First-hand Round 3 at Staff level, so do practice it. It is an exercise format with no named product, not a system to design | [Compare architectures](../individual-solutions/round3/07-compare-architectures.md) |
 | Location sharing limited by time and place | 2daysbeforeinterview and its repost, C | One unverified secondary chain, Senior level | No answer in this playbook yet |
 | WhatsApp or chat | TechPrep, C; the same secondary loop puts it in Round 4 | Few claims, not tied to Round 3 | No answer in this playbook yet |
 | YouTube | TechPrep, C | One or two claims, no original | No answer in this playbook yet |

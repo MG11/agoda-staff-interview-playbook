@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1170" viewBox="0 0 1500 1170" role="img" aria-labelledby="t d" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1170" viewBox="0 0 1500 1170" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
 <title id="t">Ticket purchase: hold, pay, confirm, and a payment with no answer</title>
-<desc id="d">Solid line: call. Grey line: response. Dashed line: asynchronous message. The hold runs from 10:00 to 10:10.</desc>
+<desc id="d">Solid line: call. Gray line: response. Dashed line: asynchronous message. The hold runs from 10:00 to 10:10.</desc>
 <defs>
 <marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
 <marker id="r" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#7B8794"/></marker>
 </defs>
 <rect width="1500" height="1170" fill="#FFFFFF"/>
 <text x="30" y="38" font-size="25" font-weight="bold" fill="#17222E">Ticket purchase: hold, pay, confirm, and a payment with no answer</text>
-<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Grey line: response. Dashed line: asynchronous message. The hold runs from 10:00 to 10:10.</text>
+<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Gray line: response. Dashed line: asynchronous message. The hold runs from 10:00 to 10:10.</text>
 <rect x="14" y="742" width="1472" height="360" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
 <path d="M100.0 150V1114" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="u" x="16.1" y="92" width="167.7" height="58" rx="8" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
