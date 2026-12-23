@@ -13,6 +13,10 @@ Public candidate reports are anecdotal and the loop can change by team, location
 
 ## How to use this folder
 
+### Preparing for a system design round? Start here
+
+[**Top ten system-design questions, in study order**](system-design-top-10/README.md): each is a complete 60-minute answer with timed steps, two diagrams and follow-up answers. The index shows which of the ten are written so far. The [evidence ledger](system-design-top-10/evidence.md) lists who reported each prompt and when; it is separate from the study order.
+
 ### Start here if the technical language feels unfamiliar
 
 Do not begin by memorizing every finding or diagram. Pick one question and understand its story first: who needs what information, who owns the correct records, and what must never go wrong.
