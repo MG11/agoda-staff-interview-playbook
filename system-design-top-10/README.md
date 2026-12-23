@@ -9,7 +9,7 @@ Ten system-design questions in the order I'd study them. Each answer fits one 60
 | # | Question | Evidence | Most relevant report | Why it sits here | Answer |
 |---|---|---|---|---|---|
 | 1 | Flight search across 20–200 suppliers | **A** | Oct 2026, IC5 Backend Lead, and Jul 2026, Staff, Bangkok; both Round 3 | Two first-hand reports of the core travel problem | [Read](01-flight-search-aggregation.md) |
-| 2 | Ticket and concert booking flash sale | **A** | Aug 2025, Staff, Bangkok, architecture round | The clearest test of correct booking under heavy load | Not written yet |
+| 2 | Ticket and concert booking flash sale | **A** | Aug 2025, Staff, Bangkok, architecture round | The clearest test of correct booking under heavy load | [Read](02-ticket-booking-flash-sale.md) |
 | 3 | Payment gateway for 10 million daily users | **A** | Aug 2026, Staff, Bangkok, Round 3 | Tests what you do when a payment result is unknown | Not written yet |
 | 4 | Order orchestration | **B** | Jul 2026, Staff, round not stated | Joins inventory, payment and suppliers in one workflow | Not written yet |
 | 5 | Hotel reservation and inventory search | **B** | Jun 2025, Senior, platform round | Agoda's main product; date ranges behave differently from seats | Not written yet |
