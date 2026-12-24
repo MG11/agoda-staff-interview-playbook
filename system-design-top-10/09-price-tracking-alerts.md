@@ -346,7 +346,7 @@ A match can be wrong, so it must be easy to undo. The history belongs to the lis
 
 **If asked:** "One million users watch the same phone, and the price falls at midnight. What happens in the next ten minutes?"
 
-**Answer to speak:** The event is one message, but the work is a million rows. I mark the alerts in blocks of a thousand, so no transaction is long. That takes about fifty seconds. Sending is slower. If the push provider takes 2,000 messages a second, we need more than eight minutes. So the last user hears about it after nine minutes. That raises a question of fairness, and a practical one: is the offer still there? A shop may have only 500 phones for this price. So before each block, I look at the current price. If it has gone up or the phone is sold out, I stop sending and arm the remaining alerts again.
+**Answer to speak:** The event is one message, but the work is a million rows. I mark the alerts in blocks of a thousand, so no transaction is long. That takes about fifty seconds. Sending is slower. If the push provider takes 2,000 messages a second, we need more than eight minutes. So the last user hears about it after nine minutes. That raises a question of fairness, and a practical one: is the offer still there? A shop may have only 500 phones for this price. So before each block, I look at the current price. If it has gone up or the phone is sold out, I stop, cancel the messages that are still waiting, and arm their alerts again.
 
 **Deeper explanation:**
 

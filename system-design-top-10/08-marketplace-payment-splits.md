@@ -451,7 +451,7 @@ For a refund, the guest expects exactly 342.86 dollars, even if the rate has mov
 
 **If asked:** "Payment providers offer marketplace products that split the money for you. Why would you build this yourself?"
 
-**Answer to speak:** I wouldn't build all of it at the start. A provider can do the parts that are slow and full of rules: checking the identity of partners, storing their bank details, and paying them in many countries. That can save us a year. But I'd keep our own ledger from the first day. The provider knows what it has moved. It doesn't know why the hotel gets 9,000, when it's due, or which refund belongs to which partner. And if we change the provider or add a second one, our books stay the same. Later, when we have many payouts in one country, we can connect a bank there directly. Only the last box in my picture changes.
+**Answer to speak:** I wouldn't build all of it at the start. A provider can do the parts that are slow and full of rules: checking the identity of partners, storing their bank details, and paying them in many countries. That saves us a lot of time and legal work. But I'd keep our own ledger from the first day. The provider knows what it has moved. It doesn't know why the hotel gets 9,000, when it's due, or which refund belongs to which partner. And if we change the provider or add a second one, our books stay the same. Later, when we have many payouts in one country, we can connect a bank there directly. Only the last box in my picture changes.
 
 **Deeper explanation:** Stripe's product for this is a good example. It can charge the guest on our account and then make separate transfers to several partners. Its documentation also shows what stays our job:
 

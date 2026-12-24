@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,100 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
+**Workload check:** about 2,130 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -194,9 +194,9 @@ If a link is blocked or deleted, the API changes the row and writes the new stat
 
 So I count. Every link gets the next number, and a number never comes back, even when its row is gone. But plain numbers are easy to guess: after 1,000 comes 1,001. So I mix the number with a secret, reversible function, and write the result with 62 characters. Different numbers always give different codes.
 
-And I get a present. I can turn a code back into its number. If the number is higher than the counter, this code never existed. So I answer 404 without asking the database.
+And I get a present. I can turn a code back into its number. If the number is far above the counter, this code never existed. So I answer 404 without asking the database. "Far" means more than a day of new links. The counter moves while a server still remembers the old value, and a brand-new link must never get a 404.
 
-**Board:** `code = base62( mix(secret, number) )`, 7 characters. `mix` is a permutation of 0 to 62⁷ − 1, so there are no collisions. Blocks: `next_number += 10,000` in one atomic update; numbers of a crashed server are simply lost.
+**Board:** `code = base62( mix(secret, number) )`, 7 characters. `mix` is a permutation of 0 to 62⁷ − 1, so there are no collisions. Blocks: `next_number += 10,000` in one atomic update; numbers of a crashed server are simply lost. A number is "unknown" only above `counter + 10M`.
 
 ### B. Thirty days without a write per click (3 min)
 
@@ -218,7 +218,7 @@ click on code c at time t
          only if  state = ACTIVE  and  ends_at > t  and  used_at < t
       condition false: look at the returned row -> somebody else saved a newer time: fine
                                                  -> it has ended or is blocked: answer 410
-      no answer in 50 ms: put (c, t) into "late marks"
+      no answer in 50 ms: put (c, t) into "late marks", and write the new time into the cache
   answer 302
 ```
 
@@ -265,7 +265,7 @@ But I can still use the CDN for sixty seconds. I don't need to see every click. 
 | Two servers save the same mark | `used_at < t`: the older time never replaces the newer one |
 | A late mark is saved twice | The same condition |
 | "Create" is sent twice | The `Idempotency-Key` returns the same code |
-| An old row reaches the cache after a block | The cache keeps the row with the higher `rev` |
+| An old row reaches the cache after a block | The cache keeps the row with the higher `rev`; for the same `rev`, the later `used_at` |
 | A cached row says "ended", but another server has just saved a use | We ask the database before we answer 410 |
 | A blocked link is still in the CDN | For at most 60 s; for dangerous links, we also tell the CDN to remove it |
 | The database deletes a row late | `ends_at` already gives 410 |
@@ -336,7 +336,7 @@ The main trade-off is precision. The owner sees "last used about the 3rd of Janu
 | 11:59:59, database is silent | 302 from the cache, late mark with 11:59:59 | The worker saves it at 12:20, because the click was in time |
 | 12:00:01 | `t >= ends_at`: no update at all | 410 |
 
-In the second case, visitors between 12:00 and 12:20 may see "ended", and then the link works again. That's a small mistake, and it needs two rare things at the same time.
+In the second case, the server also writes the new time into the cache, so visitors between 12:00 and 12:20 don't notice anything. Only if the cache loses this entry in those twenty minutes could somebody see an error. That needs two rare failures at the same time.
 
 Clocks matter here. Our servers can differ by some milliseconds, and nobody notices. If a server is wrong by minutes, it could end links too early. So a server with a bad clock takes itself out of service.
 
@@ -382,6 +382,7 @@ create with name "summer-sale":
   2. save the link row      as usual
   crash between 1 and 2:    the name points to nothing; the retry with the same
                             Idempotency-Key uses the same code and finishes step 2
+  nobody tries again:       a job frees names that have had no link for an hour
 ```
 
 Some names are never allowed: our own pages such as "login" and "help", well-known brands, and insults. The list is checked before step 1. Names are compared in lower case, so "Summer-Sale" and "summer-sale" are the same.
@@ -417,7 +418,7 @@ A click on a name needs two lookups: from the name to the code, and from the cod
 **Deeper explanation:** How a block reaches every cache:
 
 ```text
-1. link row: state = BLOCKED                   -- the truth
+1. link row: state = BLOCKED, no delete_after  -- the truth, and it isn't cleaned up
 2. link cache: the new row with a higher rev   -- at once, an old row can't replace it
 3. servers keep links in memory for ≤ 60 s     -- gone after a minute
 4. CDN: ≤ 60 s, plus an explicit removal       -- seconds

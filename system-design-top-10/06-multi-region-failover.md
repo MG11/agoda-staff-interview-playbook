@@ -403,7 +403,7 @@ If we crash between 1 and 3, the guest has no answer, and her next try with the 
 
 **If asked:** "Two hours later, Asia is healthy again. How do you move home?"
 
-**Answer to speak:** Slowly, and never automatically. The first job isn't even the way back. Since the failover, Europe's shards have no safe copy in another region, so I start a new one in the US at once. Then I look at Asia. Its database still has the last bookings that never reached Europe. I save those first and compare them with Europe. After that, I throw away the old state and rebuild Asia as a copy of Europe. When it has caught up, I move one small shard back, in a quiet hour. This move is planned, so it loses nothing, and bookings pause for less than a minute. If that shard is fine for an hour, the others follow.
+**Answer to speak:** Slowly, and never automatically. The first job isn't even the way back. Since the failover, the moved shards have no safe copy in another region, so I start a new one in the US at once. Then I look at Asia. Its database still has the last bookings that never reached Europe. I save those first and compare them with Europe. After that, I throw away the old state and rebuild Asia as a copy of Europe. When it has caught up, I move one small shard back, in a quiet hour. This move is planned, so it loses nothing, and bookings pause for less than a minute. If that shard is fine for an hour, the others follow.
 
 **Deeper explanation:** One shard is about 50 GB, so copying it at 100 MB/s takes eight or nine minutes, and Asia's eight shards take a bit more than an hour.
 

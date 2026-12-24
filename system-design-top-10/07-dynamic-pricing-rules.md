@@ -324,7 +324,7 @@ The main trade-off is freedom. Authors can only use facts and actions that we ha
 
 **If asked:** "Your rules are quite limited. Why don't you let the analysts write small scripts? They'd be much more flexible."
 
-**Answer to speak:** Because with a script, I lose every promise I made. I can't say how long it runs. I can't see if two scripts fight for the same guest. A script can read the clock or call another system, so the same request gives two different prices. And the index doesn't work any more, because nobody knows which hotels a script is about. With conditions as data, I can check all of that before the rule is saved. If the authors need more, we add a new fact or a new action to the engine. That's a small release, maybe a few days. After some months, these requests become rare, because the list covers what people need.
+**Answer to speak:** Because with a script, I lose every promise I made. I can't say how long it runs. I can't see if two scripts fight for the same guest. A script can read the clock or call another system, so the same request gives two different prices. And the index doesn't work any more, because nobody knows which hotels a script is about. With conditions as data, I can check all of that before the rule is saved. If the authors need more, we add a new fact or a new action to the engine. That's a small release. Over time, these requests become rare, because the list covers what people need.
 
 **Deeper explanation:** Between fixed forms and free code, there's a middle way: a small language for conditions that can't loop and can't change anything. The Common Expression Language is one example. Its authors say that it runs in linear time, changes no data, and isn't a full programming language, on purpose.
 
@@ -369,10 +369,12 @@ I'd start with the first column and use an expression only for the few rules tha
 -- one transaction in the coupon database
 INSERT INTO coupon_use (coupon_id, guest_id, reservation_id, state)
 VALUES ('NEW500', :guest, :reservation, 'HELD') ON CONFLICT DO NOTHING;
-   -- key (coupon_id, guest_id). 0 rows: the same reservation is a repeat, go on; another one: refuse
+   -- key (coupon_id, guest_id). 0 rows and the same reservation: a repeat, it has its use, stop here
+   --                            0 rows and another reservation: this guest has used the coupon, refuse
 UPDATE coupon SET held = held + 1
  WHERE coupon_id = 'NEW500' AND held + used < max_uses;      -- 0 rows: all gone, ROLLBACK
 -- booking confirmed: held - 1, used + 1      booking failed: held - 1, delete the use
+-- both only if the use is still 'HELD', so a repeat changes nothing
 ```
 
 A budget in money works in the same way: `held + spent + this discount <= budget`. All updates go to one row. That's fine for a few hundred bookings a second. For a big sale, I'd split the coupon into ten rows of 100 uses.
@@ -385,7 +387,7 @@ A budget in money works in the same way: `held + spent + this discount <= budget
 
 **If asked:** "A rule was wrong, and nobody noticed for twenty minutes. Walk me through the next hour."
 
-**Answer to speak:** First, stop the damage. I set the market back to the last good version, and that takes a minute. Second, count it. Every offer and every booking has its version, so one query gives me all guests who saw the wrong price. Let me estimate: with 10% of the guests on that version, twenty minutes is about 700 bookings. Third, somebody from the business decides what we do with them. My advice is to keep confirmed bookings and to pay for our mistake. If a price was obviously absurd, legal and support must decide. Then we tell the affected teams what happened. And before the hour is over, I write down why the test and the stop rule didn't catch it.
+**Answer to speak:** First, stop the damage. I set the market back to the last good version, and that takes a minute. Second, count it. Every offer and every booking has its version, so one query gives me all guests who got an offer or booked with the wrong price. Let me estimate: with 10% of the guests on that version, twenty minutes is about 700 bookings. Third, somebody from the business decides what we do with them. My advice is to keep confirmed bookings and to pay for our mistake. If a price was obviously absurd, legal and support must decide. Then we tell the affected teams what happened. And before the hour is over, I write down why the test and the stop rule didn't catch it.
 
 **Deeper explanation:**
 
@@ -393,7 +395,7 @@ A budget in money works in the same way: `held + spent + this discount <= budget
 |---|---|---|
 | Saw the price in search | Not stored for everyone | Nothing |
 | Has an open offer | Version in the offer, 10 minutes | Let it expire |
-| Has booked | Version in the booking | Keep it, and pay the difference to the hotel |
+| Has booked | Version in the booking | Keep it; the hotel gets its normal amount, and we carry the loss |
 | Paid too much | The same query, other direction | Pay back without being asked |
 
 The last row is easy to forget. A wrong rule can also be too expensive, and those guests won't call us, because they don't know.
