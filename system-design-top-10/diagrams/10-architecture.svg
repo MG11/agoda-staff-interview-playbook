@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1510" height="570" viewBox="0 0 1510 570" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
+<title id="t">URL shortener: read from memory, save “last used” once a day</title>
+<desc id="d">A visitor clicks a short link. The CDN answers repeated clicks for one minute. The redirect service looks in the link cache, then in the link database, and saves the time of use at most once in 24 hours. If the database is silent, the time goes to a late marks queue, and a link worker saves it afterwards. A creator uses the link API, which takes blocks of numbers for new codes, saves links in the database and removes blocked links from the cache. The database deletes ended links and reports them to the worker.</desc>
+<defs>
+<marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
+</defs>
+<rect width="1510" height="570" fill="#FFFFFF"/>
+<text x="30" y="40" font-size="25" font-weight="bold" fill="#17222E">URL shortener: read from memory, save “last used” once a day</text>
+<text x="30" y="66" font-size="15.5" fill="#46535F">From the left: a visitor clicks a short link. From the right: a user creates one. The link database is the only truth.</text>
+<g id="connectors" fill="none" stroke-width="2">
+<path id="v--cdn" d="M190.0 158.0L278.0 158.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="cdn--r" d="M448.0 158.0L536.0 158.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="r--ca" d="M706.0 158.0L794.0 158.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="r--db" d="M672.0 201.0L672.0 253.0Q672.0 262.0 681.0 262.0L1090.6 262.0Q1099.6 262.0 1099.6 271.0L1099.6 325.9" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="r--q" d="M587.0 201.0L587.0 325.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="q--w" d="M706.0 368.0L794.0 368.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="w--db" d="M964.0 350.8L1052.0 350.8" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="db--w" d="M1052.0 388.6L964.0 388.6" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="api--db" d="M1174.4 201.0L1174.4 325.9" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="cr--api" d="M1310.0 158.0L1222.0 158.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="api--ca" d="M1052.0 158.0L964.0 158.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="api--n" d="M1222.0 189.0L1257.0 189.0Q1266.0 189.0 1266.0 198.0L1266.0 359.0Q1266.0 368.0 1275.0 368.0L1310.0 368.0" stroke="#2C3E50" marker-end="url(#a)"/>
+</g>
+<g id="v">
+<rect x="20" y="115" width="170" height="86" rx="24" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="105.0" y="154.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Visitor</text>
+<text x="105.0" y="173.1" text-anchor="middle" font-size="15" fill="#46535F">clicks a short link</text>
+</g>
+<g id="cdn">
+<rect x="278" y="115" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="363.0" y="144.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">CDN</text>
+<text x="363.0" y="163.6" text-anchor="middle" font-size="15" fill="#46535F">keeps a redirect</text>
+<text x="363.0" y="182.6" text-anchor="middle" font-size="15" fill="#46535F">for 60 s</text>
+</g>
+<g id="r">
+<rect x="536" y="115" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="621.0" y="154.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Redirect service</text>
+<text x="621.0" y="173.1" text-anchor="middle" font-size="15" fill="#46535F">answers 302</text>
+</g>
+<g id="ca">
+<path d="M794 124A85.0 9 0 0 1 964 124V192A85.0 9 0 0 1 794 192Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M794 124A85.0 9 0 0 0 964 124" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="879.0" y="148.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Link cache</text>
+<text x="879.0" y="167.6" text-anchor="middle" font-size="15" fill="#46535F">address, last used,</text>
+<text x="879.0" y="186.6" text-anchor="middle" font-size="15" fill="#46535F">end</text>
+</g>
+<g id="api">
+<rect x="1052" y="115" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="1137.0" y="144.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Link API</text>
+<text x="1137.0" y="163.6" text-anchor="middle" font-size="15" fill="#46535F">checks the address,</text>
+<text x="1137.0" y="182.6" text-anchor="middle" font-size="15" fill="#46535F">creates, blocks</text>
+</g>
+<g id="cr">
+<rect x="1310" y="115" width="170" height="86" rx="24" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="1395.0" y="154.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Creator</text>
+<text x="1395.0" y="173.1" text-anchor="middle" font-size="15" fill="#46535F">long address</text>
+</g>
+<g id="q">
+<path d="M546 325H696A10 43.0 0 0 1 696 411H546A10 43.0 0 0 1 546 325Z" fill="#FFF3D6" stroke="#A0741A" stroke-width="2"/>
+<path d="M696 325A10 43.0 0 0 0 696 411" fill="none" stroke="#A0741A" stroke-width="2"/>
+<text x="613.0" y="354.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Late marks</text>
+<text x="613.0" y="373.6" text-anchor="middle" font-size="15" fill="#46535F">only if the</text>
+<text x="613.0" y="392.6" text-anchor="middle" font-size="15" fill="#46535F">database is silent</text>
+</g>
+<g id="w">
+<rect x="794" y="325" width="170" height="86" rx="9" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="879.0" y="354.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Link worker</text>
+<text x="879.0" y="373.6" text-anchor="middle" font-size="15" fill="#46535F">saves late marks,</text>
+<text x="879.0" y="392.6" text-anchor="middle" font-size="15" fill="#46535F">tells owners</text>
+</g>
+<g id="db">
+<path d="M1052 334A85.0 9 0 0 1 1222 334V402A85.0 9 0 0 1 1052 402Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M1052 334A85.0 9 0 0 0 1222 334" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="1137.0" y="358.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Link DB</text>
+<text x="1137.0" y="377.6" text-anchor="middle" font-size="15" fill="#46535F">key = code,</text>
+<text x="1137.0" y="396.6" text-anchor="middle" font-size="15" fill="#46535F">deletes old rows</text>
+</g>
+<g id="n">
+<path d="M1310 334A85.0 9 0 0 1 1480 334V402A85.0 9 0 0 1 1310 402Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M1310 334A85.0 9 0 0 0 1480 334" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="1395.0" y="368.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Number blocks</text>
+<text x="1395.0" y="387.1" text-anchor="middle" font-size="15" fill="#46535F">one counter</text>
+</g>
+<g id="connector-labels" font-size="15.2" fill="#17222E">
+<rect x="215.2" y="133.5" width="37.5" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="234.0" y="147.7" text-anchor="middle">click</text>
+<rect x="461.0" y="115.5" width="62.1" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="492.0" y="129.7" text-anchor="middle">first one</text>
+<text x="492.0" y="147.7" text-anchor="middle">in 60 s</text>
+<rect x="721.5" y="133.5" width="57.0" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="750.0" y="147.7" text-anchor="middle">look up</text>
+<rect x="732.6" y="238.5" width="314.7" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="890.0" y="252.7" text-anchor="middle">not cached: read. Once in 24 h: save the time</text>
+<rect x="551.7" y="244.5" width="70.5" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="587.0" y="258.7" text-anchor="middle">database</text>
+<text x="587.0" y="276.7" text-anchor="middle">silent</text>
+<rect x="731.2" y="343.5" width="37.6" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="750.0" y="357.7" text-anchor="middle">later</text>
+<rect x="975.3" y="307.5" width="65.5" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="321.7" text-anchor="middle">save the</text>
+<text x="1008.0" y="339.7" text-anchor="middle">time</text>
+<rect x="982.9" y="396.5" width="50.3" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="410.7" text-anchor="middle">ended</text>
+<rect x="1133.9" y="247.5" width="88.3" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1178.0" y="261.7" text-anchor="middle">save if the</text>
+<text x="1178.0" y="279.7" text-anchor="middle">code is new</text>
+<rect x="1240.9" y="133.5" width="50.2" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1266.0" y="147.7" text-anchor="middle">create</text>
+<rect x="972.7" y="115.5" width="70.5" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="129.7" text-anchor="middle">remove if</text>
+<text x="1008.0" y="147.7" text-anchor="middle">blocked</text>
+<rect x="1234.3" y="281.5" width="71.4" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1270.0" y="295.7" text-anchor="middle">10,000 at</text>
+<text x="1270.0" y="313.7" text-anchor="middle">a time</text>
+</g>
+<g id="legend" font-size="14" fill="#46535F">
+<path d="M30 543h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="548">synchronous call</text>
+<path d="M208 543h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="260" y="548">asynchronous message</text>
+<rect x="430" y="535" width="20" height="14" rx="3" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="1.5"/><text x="457" y="548">service</text>
+<rect x="530.338" y="535" width="20" height="14" rx="3" fill="#F1EAFB" stroke="#7350AE" stroke-width="1.5"/><text x="557.338" y="548">worker</text>
+<rect x="628.338" y="535" width="20" height="14" rx="3" fill="#E6F5EC" stroke="#2E7D54" stroke-width="1.5"/><text x="655.338" y="548">data store / cache</text>
+<rect x="795.624" y="535" width="20" height="14" rx="3" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.5"/><text x="822.624" y="548">queue / topic</text>
+<rect x="931.788" y="535" width="20" height="14" rx="3" fill="#FCEAE8" stroke="#B4483E" stroke-width="1.5"/><text x="958.788" y="548">external</text>
+</g>
+</svg>
