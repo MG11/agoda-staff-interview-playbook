@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 26 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -86,7 +86,7 @@ The payouts look small next to that: 200,000 on a normal night, about 28 a secon
 
 The number that surprised me is the open shares. If guests book on average twenty days ahead, 600 million shares are waiting. That's fine for a database, but the payout job must not read all of them each night. It needs a small index with only the open ones.
 
-**Board:** 10M payments a day, 10× peak. 4 shares per payment on average, one of them our own fee. 17 rows in the payment database per payment: 3 changes of the payment, 4 split lines, 1 journal, 5 ledger lines, 2 for the outbox, 2 incoming events. 4 status reads per payment. 500,000 partners look at their statement twice a day. 200,000 payouts on a normal night, 1M on the busiest. 2 KB per payment with its journals, 150 B per share.
+**Board:** 10M payments a day, 10× peak. 4 shares per payment on average, one of them our own fee. 17 rows in the payment database per payment: 3 changes of the payment, 4 split lines, 1 journal, 5 ledger lines, 2 for the outbox, 2 incoming events. Refunds are rare and not counted here. 4 status reads per payment. 500,000 partners look at their statement twice a day. 200,000 payouts on a normal night, 1M on the busiest. 2 KB per payment with its journals, 150 B per share.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -163,6 +163,8 @@ So I use two PostgreSQL databases. The payment database is split by payment. All
 -- payment database, split by payment_id; the ID starts with the shard number
 payment(payment_id PK, order_id, total_minor, currency, refund_minor, state, idem_key UNIQUE)
 split_line(payment_id, line_no, party_id, amount_minor, due_from, PRIMARY KEY (payment_id, line_no))
+refund(refund_id PK, payment_id, idem_key, amount_minor, from_parties, state,
+       UNIQUE (payment_id, idem_key))          -- PENDING, DONE or REFUSED
 journal(journal_id PK, payment_id, kind, reason, created_at)
 ledger_line(journal_id, line_no, account, amount_minor, currency, PRIMARY KEY (journal_id, line_no))
 inbox(event_id PK)      outbox(id PK, payload, published_at)
@@ -286,7 +288,7 @@ One more rule about events. The shares message contains the complete list of one
 | A shares message is read twice | The key `(party, journal, line)` exists already |
 | The payout job runs twice | The shares already have a payout ID |
 | We send a payout again after a crash | The bank knows the payout ID |
-| Somebody clicks "refund" twice | The same key, and `refund_minor` can't grow above the total |
+| Somebody clicks "refund" twice | The refund is saved with its key first, so the second click finds the first refund |
 
 **Decision:** Every step has its own ID, saved before the step happens.
 
@@ -369,15 +371,21 @@ The last two rows are the price of the simple design. If we hold other people's 
 
 **Answer to speak:** The guest gets her money now. She shouldn't wait because of our business with the partner. In our books, the refund is a new journal: the card provider gets 1,200 back from us, and the taxi partner owes us 1,200. For the partner, that's a share with a minus. The next payout adds up all shares. So if the partner has five new rides for 6,000, it receives 4,800, and the statement shows both numbers. If there are no new rides, the balance stays negative. After some weeks, we send an invoice. And if the partner disappears, it's our loss. That's why new partners get their money a bit later.
 
-**Deeper explanation:** Reserve the amount before calling the gateway. Otherwise, two support agents could refund the same money.
+**Deeper explanation:** Save the refund and reserve the amount in one transaction, before calling the gateway. The key stops the same refund from running twice. The reserved amount stops two support agents from giving back more than the guest paid.
 
 ```sql
+BEGIN;
+INSERT INTO refund (refund_id, payment_id, idem_key, amount_minor, from_parties, state)
+VALUES ('rf_31', 'pay_9', :key, 120000, :parties, 'PENDING')
+ON CONFLICT (payment_id, idem_key) DO NOTHING;        -- 0 rows: a repeat, return that refund
 UPDATE payment SET refund_minor = refund_minor + 120000
  WHERE payment_id = 'pay_9' AND state = 'CAPTURED'
-   AND refund_minor + 120000 <= total_minor;          -- 0 rows: too much, refuse
+   AND refund_minor + 120000 <= total_minor;          -- 0 rows: too much, ROLLBACK, also the refund
+COMMIT;
 -- then ask the gateway to refund, with the key rf_31
--- "refunded": journal  provider -1,200, taxi +1,200, and a share of -1,200 for the taxi
--- "refused":  refund_minor - 120000, and a task for support
+-- "refunded": DONE, journal  provider -1,200, taxi +1,200, and a share of -1,200 for the taxi
+-- "refused":  REFUSED, refund_minor - 120000, and a task for support
+-- both only while the refund is PENDING, so a repeated answer changes nothing
 ```
 
 If the share was still open, the plus and the minus meet in the same payout, and the taxi gets nothing for this ride. The code is the same in both cases.
