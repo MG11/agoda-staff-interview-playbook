@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,100 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 26 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -71,7 +71,7 @@
 | Reserve | p95 ≤ 1 s without the bank's time, 99.9% available |
 | Freshness, own hotels | A change is visible in search within 10 s; a whole chain's bulk change within 1 hour |
 | Freshness, suppliers | Busy hotels within 15 minutes, the others within 24 hours; the age is shown |
-| Overselling | 0 rooms above the number the hotel gave us |
+| Overselling | We never sell above the number that the hotel allows at that moment |
 | Durability | No confirmed reservation is lost when a zone fails |
 
 **Decision:** Search may be a little wrong. A reservation may not.
@@ -84,7 +84,7 @@ The surprise is the write load. It doesn't come from guests. It comes from hotel
 
 The second surprise is memory. One million hotels with 20 room-and-rate combinations and 365 nights is 7.3 billion prices. At five bytes each, four for the price and one for the rules, all of them fit in 38 gigabytes. So search can calculate from memory, and I don't need to prepare results.
 
-**Board:** 1M hotels, 600,000 of them our own, with 5 room types and 4 rate plans each, 365 nights ahead. 50M searches a day, 10× peak, 20 KB per answer. 1 exact offer per 20 searches, 1 booking per 100. Our own hotels change 500 values a day each, 25 per message. A city search looks at 5,000 hotels for 3 nights. 80 B per night row, 2 KB per booking.
+**Board:** 1M hotels, 600,000 of them our own, with 5 room types and 4 rate plans each, 365 nights ahead. 50M searches a day, 10× peak, 20 KB per answer. 1 exact offer per 20 searches, 1 booking per 100. Our own hotels change 500 values a day each, 25 per message. A city search looks at 5,000 hotels for 3 nights. 20 suppliers; the largest has 100,000 hotels and allows 100 requests a second, one request covers one hotel for one month. 40% of offers and bookings are for supplier hotels. 80 B per night row, 2 KB per booking.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -92,6 +92,7 @@ The second surprise is memory. One million hotels with 20 room-and-rate combinat
 | Exact offers | 2.5M ÷ 86,400 | 29/s; peak 290/s | Ask the owner every time |
 | Bookings (writes) | 500,000 ÷ 86,400 | 5.8/s; peak 58/s | Few, so make them strict |
 | Updates from own hotels | 600,000 × 500 ÷ 86,400 | 3,470 rows/s; peak 34,700/s, plus 1,400 outbox rows/s | 16 shards, 2,300 rows/s each |
+| Requests to the largest supplier | 10,000 busy hotels × 3 months ÷ 15 min, plus the rest once a day, plus its offers and bookings | 33 + 14 + 29 + 6 = 82/s at peak, 100/s allowed | Refresh busy hotels first |
 | All prices in memory | 7.3B × 5 B + 1.8B counts × 1 B | 38 GB; 115 GB with 3 copies | No prepared results |
 | Work per search | 5,000 × 20 × 3 = 300,000 numbers | about 10 ms; 58 CPU cores at peak | 12 nodes with 16 cores |
 | Database size, own hotels | 600,000 × 25 × 365 × 80 B; 500,000 × 2 KB × 365 | 438 GB + 365 GB a year; 2.4 TB with 3 copies after a year | Size isn't the problem |
@@ -234,7 +235,7 @@ Areas are pieces of the map. A city search usually asks one node, and a search n
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** A guest searches Bangkok for three nights. The search nodes return twenty hotels from memory. She picks the Deluxe room in hotel seven. Now we ask the property database for the three nights and the rate rules, and return a signed offer: 12,000 baht, valid for ten minutes. She books. One transaction locks the three nights in date order, finds a room on each, and holds them. We take the payment with the plan from question 4, mark the nights as sold, and confirm. The hotel gateway then tells the hotel.
+**Say:** A guest searches Bangkok for three nights. The search nodes return twenty hotels from memory. She picks the Deluxe room in hotel seven. Now we ask the property database for the three nights and the rate rules, and return a signed offer: 12,000 baht, valid for ten minutes. She books. One transaction locks the three nights in date order, finds a room on each, and holds them. We authorize the card, mark the nights as sold, confirm, and then collect the money, in the order of question 4. The hotel gateway tells the hotel.
 
 Now the failure. Between the offer and the booking, someone takes the last room for the 11th. Our transaction finds only two of three nights, so it rolls back. The 10th and the 12th stay free for others. The guest hasn't paid anything. We tell her exactly which night is gone and show similar rooms. Within ten seconds, search stops offering that room for the 11th.
 
@@ -244,7 +245,7 @@ Now the failure. Between the offer and the booking, someone takes the last room 
 
 [Editable SVG](diagrams/05-sequence.svg)
 
-**Decision:** Hold first, then take the money. A guest never pays for a stay with a missing night.
+**Decision:** Hold first, money last. A guest never pays for a stay with a missing night.
 
 ## 11. Scaling and hot spots [42–46 min | 4 min]
 
@@ -260,7 +261,7 @@ Bookings aren't a problem: 58 a second over sixteen shards. If one famous hotel 
 
 **Say:** The search nodes are my cache, so I don't add another one, except for a few seconds on the most popular searches. The rule is simple: a cached count can hide a room or show one too many, but it can never sell one.
 
-Each event carries the full state of its nights, not "minus one". So a lost or repeated event is repaired by the next one. The node keeps the highest `rev` for each night and ignores anything older.
+Each event carries the full state of its nights, not "minus one". So a repeated or late event does no harm: the node keeps the highest `rev` for each night and ignores anything older. A lost event is different. The night would stay wrong until its next change, and for a quiet hotel, that can take weeks. So the outbox sends until the topic has the event, and once a day, each node compares its nights with the database.
 
 The same events fill a small table that is split by guest, for the "my trips" page. The main database is split by hotel, so without that table we'd have to ask all sixteen shards for one guest's bookings. It's a small extra, so I leave it off the diagram.
 
@@ -274,7 +275,7 @@ The same events fill a small table that is split by guest, for the "my trips" pa
 | The timer and the payment touch the same hold | Each update checks the current state, so one of them wins |
 | A booking is sent to the hotel twice | The hotel sees the same `reservation_id` |
 
-**Decision:** Events describe the state, not the change. That makes repeats and gaps harmless.
+**Decision:** Events describe the state, not the change. That makes repeats harmless, and a daily comparison finds gaps.
 
 ## 13. Failures and signals [50–54 min | 4 min]
 
@@ -350,16 +351,16 @@ Without a fixed order, Lina could hold the 11th and wait for the 12th while anot
 
 **If asked:** "The hotel's system says 'three rooms left' at the moment you sell one. Which number is right?"
 
-**Answer to speak:** First I ask what the number means. The best contract is a total: "you may sell five rooms for this night". Then there's no conflict, because the hotel owns the total and we own what's sold. But many systems send "rooms left". That number may be older than our last booking, because the booking is still on its way to them. So every booking we send has an ID, and the hotel confirms it. When "three left" arrives, I add back only the bookings that the hotel had already confirmed. A booking it hasn't seen yet is still subtracted. Without that rule, each busy minute could give us one room that doesn't exist.
+**Answer to speak:** First I ask what the number means. The best contract is a total: "you may sell five rooms for this night". Then there's no conflict, because the hotel owns the total and we own what's sold. But many systems send "rooms left". That number may be older than our last booking, because the booking is still on its way to them. So every booking we send has an ID, and the hotel confirms it. When the hotel sends "three left", it also says which of our bookings are already included, up to which number. I add back only those. A booking it hasn't seen yet is still subtracted. Without that rule, each busy minute could give us one room that doesn't exist.
 
-**Deeper explanation:** `total = rooms left + our bookings the hotel had confirmed`. Both kinds of message come through the same ordered connection, so I know which came first.
+**Deeper explanation:** `total = rooms left + our bookings that this number already includes`. I can't use the order in which messages arrive. The hotel may calculate "three left", then confirm our next booking, and only then send the older number. So the number itself must say what it includes. If a hotel's system can't do that, I count only bookings that were confirmed at least a minute earlier.
 
 | Time | Event | `total` | `held + sold` | Free |
 |---|---|---|---|---|
-| 10:00 | 3 left, 2 of our bookings confirmed | 5 | 2 | 3 |
+| 10:00 | "3 left, including your bookings up to no. 2" | 3 + 2 = 5 | 2 | 3 |
 | 10:01 | We sell one more; the hotel hasn't seen it | 5 | 3 | 2 |
-| 10:01 | The hotel says "3 left" again | 3 + 2 = 5 | 3 | 2, not 3 |
-| 10:02 | The hotel confirms it and says "2 left" | 2 + 3 = 5 | 3 | 2 |
+| 10:01 | The hotel confirms no. 3, then an older "3 left, up to no. 2" arrives | 3 + 2 = 5 | 3 | 2, not 3 |
+| 10:02 | "2 left, up to no. 3" | 2 + 3 = 5 | 3 | 2 |
 | 10:06 | The hotel takes rooms back: "total 2" | 2 | 3 | 0, plus an alert |
 
 The last line is why I don't use a database `CHECK` here, unlike in the ticket sale. A hotel may lower its number below what is sold. The update must be accepted, sales for that night stop, and a person talks to the hotel. The three existing bookings stay valid.
@@ -392,7 +393,7 @@ Keep the source on every offer. When a supplier often fails at booking, its offe
 
 **If asked:** "Search shows 12,000 baht, and the exact offer says 12,600. How do you handle it, and how do you make it rare?"
 
-**Answer to speak:** I show the new price clearly and ask for a yes. We never charge a price that the guest hasn't seen. Once the signed offer exists, we keep that price for ten minutes, even if the hotel changes it. To make changes rare, I measure them for each source. For our own hotels, search is only seconds behind, so it hardly happens. Suppliers are the problem, because they limit our requests. If a supplier allows a hundred requests a second, asking for 400,000 hotels takes more than an hour. So I don't treat all hotels the same. The 40,000 busiest hotels get most of the views, and refreshing those takes under seven minutes.
+**Answer to speak:** I show the new price clearly and ask for a yes. We never charge a price that the guest hasn't seen. Once the signed offer exists, we keep that price for ten minutes, even if the hotel changes it. To make changes rare, I measure them for each source. For our own hotels, search is only seconds behind, so it hardly happens. Suppliers are the problem, because they limit our requests. The largest one has 100,000 hotels and allows a hundred requests a second. One request covers one hotel for one month, so asking for the whole year takes more than three hours. So I don't treat all hotels the same. Its 10,000 busiest hotels, for the next three months, take five minutes.
 
 **Deeper explanation:** Spend the request budget where it helps most. Give each hotel and month a score: `views in the last hour × how often its price was wrong last time × age of our price`. Always refresh the highest score next. A price that was wrong at the offer step is corrected in search immediately, because that answer is also a fresh price.
 
@@ -410,16 +411,22 @@ Keep the source on every offer. When a supplier often fails at booking, its offe
 
 **If asked:** "A confirmed guest wants to move from the 10th–13th to the 11th–14th. How do you do it safely?"
 
-**Answer to speak:** The guest must never lose the old booking before the new one is certain. So I compare the two stays. The nights of the 11th and 12th stay. The 13th is new, and the 10th is no longer needed. First I hold the 13th, in the same way as a new booking. If it's sold out, I say so, and nothing has changed. If it's free, I calculate the price difference and take the payment or prepare a refund. Then one transaction marks the 13th as sold, releases the 10th and updates the booking. Everything is on the hotel's shard, so there's no moment in which the guest has two bookings, or none.
+**Answer to speak:** The guest must never lose the old booking before the new one is certain. So first I save the change as its own row, and only one change per booking can be open. Then I compare the two stays. The nights of the 11th and 12th stay. The 13th is new, and the 10th is no longer needed. I hold the 13th, in the same way as a new booking. If it's sold out, I say so, and nothing has changed. If it's free, I calculate the price difference and take the payment or prepare a refund. Then one transaction marks the 13th as sold, releases the 10th and updates the booking. Everything is on the hotel's shard, so there's no moment in which the guest has two bookings, or none.
 
 **Deeper explanation:**
 
 ```text
-1. hold night 13 (30 minutes)                           -- sold out: stop, the old booking is unchanged
-2. charge the difference, or note a refund              -- payment fails: release 13, stop
-3. one transaction: 13 held -> sold; 10 sold - 1; reservation check_in/check_out; outbox
+1. one transaction: lock the reservation (must be CONFIRMED), save the change as OPEN, hold night 13
+                                                        -- sold out: stop, the old booking is unchanged
+2. charge the difference, or note a refund              -- payment fails: release 13, change FAILED
+3. one transaction: change OPEN -> DONE (must change 1 row); 13 held -> sold; 10 sold - 1;
+                    reservation check_in/check_out; outbox
 4. tell the hotel: same reservation_id, new version
+
+UNIQUE INDEX on reservation_change (reservation_id) WHERE state = 'OPEN'
 ```
+
+The row for the change does two jobs. Two changes at the same moment can't both release the 10th, because the second one is refused. And if we crash after step 1, the timer finds the open change after 30 minutes and gives the 13th back. A cancellation locks the same reservation, so it waits for an open change or closes it first.
 
 Cancelling has a clock problem. "Free until 8 January, 18:00" means the hotel's time. I store the moment itself, `2027-01-08T11:00:00Z` for Bangkok, and show it in the hotel's time with the city name. A guest in London would otherwise believe there are seven more hours.
 
@@ -431,7 +438,7 @@ Cancelling has a clock problem. "Free until 8 January, 18:00" means the hotel's 
 
 **If asked:** "Searches grow to 500 million a day. The number of hotels stays the same. What breaks first?"
 
-**Answer to speak:** Not the database, because it follows the hotels, and there aren't more of them. Search needs ten times the CPU, about 580 cores at peak. But the memory per copy stays at 38 gigabytes, so I just add copies, more of them for busy cities. What breaks first is the suppliers' limit again. Exact offers grow from 290 to 2,900 a second. If 40% of those are for supplier hotels, that's 1,160 requests a second to outside companies. So I keep a supplier's exact answer for a minute and share it between guests who ask for the same stay. Then I talk to the partner team about higher limits.
+**Answer to speak:** Not the database, because it follows the hotels, and there aren't more of them. Search needs ten times the CPU, about 580 cores at peak. But the memory per copy stays at 38 gigabytes, so I just add copies, more of them for busy cities. What breaks first is the suppliers' limit again. Exact offers grow from 290 to 2,900 a second. The largest supplier would get 290 of them, and it allows a hundred requests a second for everything. So I keep a supplier's exact answer for a minute and share it between guests who ask for the same stay. Then I talk to the partner team about higher limits.
 
 **Deeper explanation:**
 
@@ -445,7 +452,7 @@ Cancelling has a clock problem. "Free until 8 January, 18:00" means the hotel's 
 
 If the hotels grew ten times instead, the answer would be different. Memory would be 380 GB per copy, and updates 347,000 rows a second. Then I'd split into more areas and about 160 shards.
 
-**Trade-off and limits:** Reusing a supplier's answer for a minute means a few more guests see "price changed" at the last step. I'd watch that rate and shorten the minute if it rises.
+**Trade-off and limits:** A reused answer can be up to a minute old when we sign it. We still keep our word for ten minutes, so sometimes we pay the difference ourselves, or the room is gone. I'd watch both numbers and shorten the minute if they rise.
 
 **Likely cross-question:** "Would you use Elasticsearch for this?" For text, place names and filters like "pool", yes, it's a good fit. For the price of a stay, no. That number depends on the dates, so it must be calculated, and arrays in memory do that best.
 
