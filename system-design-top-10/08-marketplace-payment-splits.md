@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 26 minutes for questions, pauses and redirection.
+**Workload check:** about 2,220 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 24 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -86,7 +86,7 @@ The payouts look small next to that: 200,000 on a normal night, about 28 a secon
 
 The number that surprised me is the open shares. If guests book on average twenty days ahead, 600 million shares are waiting. That's fine for a database, but the payout job must not read all of them each night. It needs a small index with only the open ones.
 
-**Board:** 10M payments a day, 10× peak. 4 shares per payment on average, one of them our own fee. 17 rows in the payment database per payment: 3 changes of the payment, 4 split lines, 1 journal, 5 ledger lines, 2 for the outbox, 2 incoming events. Refunds are rare and not counted here. 4 status reads per payment. 500,000 partners look at their statement twice a day. 200,000 payouts on a normal night, 1M on the busiest. 2 KB per payment with its journals, 150 B per share.
+**Board:** 10M payments a day, 10× peak. 4 shares per payment on average, one of them our own fee. 17 rows in the payment database per payment: 3 changes of the payment, 4 split lines, 1 journal, 5 ledger lines, 2 for the outbox, 2 incoming events. Refunds are rare and not counted here. 4 status reads per payment. 500,000 partners look at their statement twice a day. 200,000 payouts on a normal night, 1M on the busiest, each with about 6 rows. 2 KB per payment with its journals, 150 B per share.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -113,7 +113,7 @@ A share is what we owe one partner from one journal. It can be negative, after a
 | Entity | Key | Notes |
 |---|---|---|
 | Split plan | `payment_id` | Partner, amount, date from which it's due |
-| Journal | `journal_id` | Charge, refund, dispute, or money received |
+| Journal | `journal_id` | For a payment: charge, refund, dispute, money received. For a payout: paid, or returned |
 | Ledger line | `journal_id, line_no` | Account, amount, currency; never changed |
 | Share | `party_id, journal_id, line_no` | Open, or part of a payout |
 | Payout | `payout_id` | `READY → SENT → PAID`, `FAILED`, `UNKNOWN`, or `RETURNED` |
@@ -155,7 +155,7 @@ GET /v1/partners/hotel_7/statement?month=2027-01
 
 **Say:** There are two different questions. "Is this payment complete?" needs all lines of one payment in one place. "What do we owe this hotel?" needs all shares of one partner in one place. One way of splitting the data can't serve both.
 
-So I use two PostgreSQL databases. The payment database is split by payment. All lines of one journal are on one shard, so the split is one local transaction. The partner database is split by partner. The shares travel from the first to the second as events. The same share can arrive twice, but its key makes the second one harmless. And every night, I check that both sides have the same total for the day.
+So I use two PostgreSQL databases. The payment database is split by payment. All lines of one journal are on one shard, so the split is one local transaction. The partner database is split by partner. The shares travel from the first to the second as events. The same share can arrive twice, but its key makes the second one harmless. Each database keeps its own journals. The payment database books what we owe. The partner database books what we have paid, because one payout covers many payments. Every night, I check the two against each other: what we owe a partner, minus what we have paid, must be exactly the shares that aren't paid yet.
 
 **Board:**
 
@@ -176,6 +176,8 @@ share(party_id, journal_id, line_no, amount_minor, currency, due_from, payout_id
                         -- small index: (party_id, currency, due_from) WHERE payout_id IS NULL
 payout(payout_id PK, party_id, currency, pay_date, part, amount_minor, state, bank_ref,
       UNIQUE (party_id, currency, pay_date, part))
+payout_journal(journal_id PK, payout_id, kind, UNIQUE (payout_id, kind))      -- PAID, RETURNED
+payout_line(journal_id, line_no, account, amount_minor, currency, PRIMARY KEY (journal_id, line_no))
 ```
 
 The payment's shard is calculated from the order ID, so a repeated call always finds the same shard and the same key.
@@ -223,7 +225,7 @@ Percentages create fractions. So I round every share except ours, and our fee is
 
 **Say:** For each partner, one transaction marks all due shares with a payout ID and creates the payout with their sum. A marked share is never picked again. So the job can crash and start again without paying twice.
 
-Then we send it, with the payout ID as the key. "Paid" is clear. "Refused" is clear too: the shares become open again, and the next try is a new payout with a new ID. No answer isn't clear. Then we ask the bank about this ID, and we wait, even if it takes a day. If the bank has never seen it, we send the same payout again, with the same ID. And there's a fourth case that people forget. A transfer can come back days after "paid", because the account was closed. So "paid" isn't the end. Then the shares become open again too.
+Then we send it, with the payout ID as the key. "Paid" is clear. One transaction marks the payout as paid and writes its journal: we owe the hotel less, and our bank account has less. "Refused" is clear too: the shares become open again, and the next try is a new payout with a new ID. No answer isn't clear. Then we ask the bank about this ID, and we wait, even if it takes a day. If the bank has never seen it, we send the same payout again, with the same ID. And there's a fourth case that people forget. A transfer can come back days after "paid", because the account was closed. So "paid" isn't the end. Then a second journal turns the first one around, and the shares become open again too.
 
 **Board:**
 
@@ -238,6 +240,14 @@ INSERT INTO payout (payout_id, party_id, currency, pay_date, part, amount_minor,
 SELECT :po, :p, 'THB', :today, 1, sum(amount_minor), 'READY' FROM due
 HAVING sum(amount_minor) >= :smallest_payout;       -- 0 rows: too small or negative, ROLLBACK
 ```
+
+| Journal for `po_1`: paid | Baht |
+|---|---|
+| We owe the hotel | +9,000 |
+| Our bank account | −9,000 |
+| **Sum** | **0** |
+
+Together with the −9,000 from the charge, we owe the hotel nothing for this trip.
 
 **Decision:** Mark and sum the same rows in one statement. If I read the sum first and mark later, a share could arrive in between.
 
@@ -288,6 +298,7 @@ One more rule about events. The shares message contains the complete list of one
 | A shares message is read twice | The key `(party, journal, line)` exists already |
 | The payout job runs twice | The shares already have a payout ID |
 | We send a payout again after a crash | The bank knows the payout ID |
+| The bank says "paid" twice | `UNIQUE (payout_id, kind)`: only one journal of each kind |
 | Somebody clicks "refund" twice | The refund is saved with its key first, so the second click finds the first refund |
 
 **Decision:** Every step has its own ID, saved before the step happens.
@@ -296,7 +307,7 @@ One more rule about events. The shares message contains the complete list of one
 
 **Say:** One row in this table isn't about technology. The most expensive attack on such a system is simple: somebody takes over a partner's account and changes the bank details one day before a large payout. So after a change, we wait three days, and we ask for a confirmation in a second way, for example by phone.
 
-I'd watch five signals. The difference between the shares in the two databases, for each day. It should be zero by morning. The age of the oldest payout without a clear result. The money that's due but not paid, by reason. The lines in the bank reports that match nothing. And the sum of negative balances, because this is money that partners owe us, and we may lose it.
+I'd watch five signals. The difference between what we owe in the payment database, what we have paid, and the shares that are still open. It should be zero every morning. The age of the oldest payout without a clear result. The money that's due but not paid, by reason. The lines in the bank reports that match nothing. And the sum of negative balances, because this is money that partners owe us, and we may lose it.
 
 **Board:**
 
