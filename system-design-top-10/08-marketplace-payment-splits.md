@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,220 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 24 minutes for questions, pauses and redirection.
+**Workload check:** about 2,330 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 20 minutes. That leaves about 22 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -96,6 +96,7 @@ The number that surprised me is the open shares. If guests book on average twent
 | Reads: status, statements | (40M + 1M) ÷ 86,400 | 475/s; peak 4,750/s | The main copies can answer |
 | Open shares | 30M a day × 20 days × 150 B | 600M rows, 90 GB | An index with open rows only |
 | Payouts | 200,000 in 2 h; 1M in 8 h | 28/s; 35/s | The banks' limits decide |
+| Marking shares at night | 30M ÷ 2 h | 4,170 rows/s | 4 shards, 1,040/s each |
 | Provider reports at night | 10M × 5 rows ÷ 6 h | 2,300 rows/s | Load them after the peak |
 | Storage | 10M × (2 KB + 450 B) | 24.5 GB a day, 8.9 TB a year; 27 TB with 3 copies | Monthly parts; archive after 13 months |
 | Network | 1,160 × 10 KB | 12 MB/s (0.1 Gbit/s) | Not a problem |
@@ -104,7 +105,7 @@ The number that surprised me is the open shares. If guests book on average twent
 
 ## 5. Core entities [13–16 min | 3 min]
 
-**Say:** The split plan says who gets how much. We save it before the charge, and it never changes after that. When the money arrives, we write a journal. A journal is one event with money, and it has several lines. A plus means that somebody owes us or that we have it. A minus means that it belongs to somebody else, or that it's our income. The lines add up to zero. If they don't, money has appeared or disappeared.
+**Say:** The split plan says who gets how much. We save it before the charge, and its amounts never change after that. When the money arrives, we write a journal. A journal is one event with money, and it has several lines. A plus means that somebody owes us or that we have it. A minus means that it belongs to somebody else, or that it's our income. The lines add up to zero. If they don't, money has appeared or disappeared.
 
 A share is what we owe one partner from one journal. It can be negative, after a refund. A payout is one bank transfer with all shares that are due.
 
@@ -155,15 +156,16 @@ GET /v1/partners/hotel_7/statement?month=2027-01
 
 **Say:** There are two different questions. "Is this payment complete?" needs all lines of one payment in one place. "What do we owe this hotel?" needs all shares of one partner in one place. One way of splitting the data can't serve both.
 
-So I use two PostgreSQL databases. The payment database is split by payment. All lines of one journal are on one shard, so the split is one local transaction. The partner database is split by partner. The shares travel from the first to the second as events. The same share can arrive twice, but its key makes the second one harmless. Each database keeps its own journals. The payment database books what we owe. The partner database books what we have paid, because one payout covers many payments. Every night, I check the two against each other: what we owe a partner, minus what we have paid, must be exactly the shares that aren't paid yet.
+So I use two PostgreSQL databases. The payment database is split by payment. All lines of one journal are on one shard, so the split is one local transaction. The partner database is split by partner. The shares travel from the first to the second as events. The same share can arrive twice, but its key makes the second one harmless. Each database keeps its own journals. The payment database books what we owe. The partner database books what we have paid, because one payout covers many payments. Every night, I check the two against each other, for each partner: what we owe, minus what we have paid, must be exactly the shares that aren't paid yet.
 
 **Board:**
 
 ```sql
 -- payment database, split by payment_id; the ID starts with the shard number
-payment(payment_id PK, order_id, total_minor, currency, refund_minor, state, idem_key UNIQUE)
-split_line(payment_id, line_no, party_id, amount_minor, due_from, PRIMARY KEY (payment_id, line_no))
-refund(refund_id PK, payment_id, idem_key, amount_minor, from_parties, state,
+payment(payment_id PK, order_id, total_minor, currency, state, idem_key UNIQUE)
+split_line(payment_id, line_no, party_id, amount_minor, refunded_minor, due_from,
+      PRIMARY KEY (payment_id, line_no))
+refund(refund_id PK, payment_id, idem_key, lines, state,
        UNIQUE (payment_id, idem_key))          -- PENDING, DONE or REFUSED
 journal(journal_id PK, payment_id, kind, reason, created_at)
 ledger_line(journal_id, line_no, account, amount_minor, currency, PRIMARY KEY (journal_id, line_no))
@@ -176,17 +178,18 @@ share(party_id, journal_id, line_no, amount_minor, currency, due_from, payout_id
                         -- small index: (party_id, currency, due_from) WHERE payout_id IS NULL
 payout(payout_id PK, party_id, currency, pay_date, part, amount_minor, state, bank_ref,
       UNIQUE (party_id, currency, pay_date, part))
+failed_payout_share(payout_id, journal_id, line_no, amount_minor)       -- what was inside a failed payout
 payout_journal(journal_id PK, payout_id, kind, UNIQUE (payout_id, kind))      -- PAID, RETURNED
 payout_line(journal_id, line_no, account, amount_minor, currency, PRIMARY KEY (journal_id, line_no))
 ```
 
 The payment's shard is calculated from the order ID, so a repeated call always finds the same shard and the same key.
 
-**Decision:** One database for "is it complete", one for "who gets it". An event connects them, and a nightly sum proves it.
+**Decision:** One database for "is it complete", one for "who gets it". An event connects them, and a nightly sum for each partner proves it.
 
 ## 8. Architecture [24–31 min | 7 min]
 
-**Say:** I'll draw three paths. The first one is the guest's money. The order service sends the total and the split. My service checks the sum, saves the plan, and asks the payment gateway for one charge. The gateway is question 3: it talks to the card provider and takes care of missing answers. Later, it tells us "captured". Then one transaction writes the journal with all lines.
+**Say:** I'll draw three paths. The first one is the guest's money. The order service sends the total and the split. My service checks the sum, saves the plan, and asks the payment gateway for one charge. The plan travels with the charge as a short text. So the provider has a copy that we can read after a disaster. The gateway is question 3: it talks to the card provider and takes care of missing answers. Later, it tells us "captured". Then one transaction writes the journal with all lines.
 
 The second path is the partners' money. The outbox publishes the shares. The partner accounts save each one in the partner database. At night, the payout job looks for partners with due shares, creates one payout for each partner, and sends it to the bank. Partners can see all of that in their statement. They also enter their bank details there, and we check these before the first payout.
 
@@ -223,21 +226,24 @@ Percentages create fractions. So I round every share except ours, and our fee is
 
 ### B. Pay each share once (3 min)
 
-**Say:** For each partner, one transaction marks all due shares with a payout ID and creates the payout with their sum. A marked share is never picked again. So the job can crash and start again without paying twice.
+**Say:** For each partner, one transaction marks the due shares with a payout ID and creates the payout with their sum. A marked share is never picked again. So the job can crash and start again without paying twice. The same transaction locks the partner's row and copies the checked bank account into the payout. So a change of the bank details comes before it or after it, never in the middle.
 
-Then we send it, with the payout ID as the key. "Paid" is clear. One transaction marks the payout as paid and writes its journal: we owe the hotel less, and our bank account has less. "Refused" is clear too: the shares become open again, and the next try is a new payout with a new ID. No answer isn't clear. Then we ask the bank about this ID, and we wait, even if it takes a day. If the bank has never seen it, we send the same payout again, with the same ID. And there's a fourth case that people forget. A transfer can come back days after "paid", because the account was closed. So "paid" isn't the end. Then a second journal turns the first one around, and the shares become open again too.
+Then we send it, with the payout ID as the key. "Paid" is clear. One transaction marks the payout as paid and writes its journal: we owe the hotel less, and our bank account has less. "Refused" is clear too: we note which shares were inside, they become open again, and the next try is a new payout with a new ID. No answer isn't clear. Then we ask the bank about this ID, and we wait, even if it takes a day. If the bank has never seen it, we send the same payout again, with the same ID. And there's a fourth case that people forget. A transfer can come back days after "paid", because the account was closed. So "paid" isn't the end. Then a second journal turns the first one around, and the shares become open again too.
 
 **Board:**
 
 ```sql
--- one transaction on the partner's shard, only for partners without a hold
--- very large partners: choose at most 10,000 shares per part
+-- one transaction on the partner's shard
+SELECT bank_ref FROM party WHERE party_id = :p AND hold_reason IS NULL FOR UPDATE;     -- 0 rows: stop
 WITH due AS (
   UPDATE share SET payout_id = :po
-   WHERE party_id = :p AND currency = 'THB' AND payout_id IS NULL AND due_from <= :today
+   WHERE (party_id, journal_id, line_no) IN (
+         SELECT party_id, journal_id, line_no FROM share
+          WHERE party_id = :p AND currency = 'THB' AND payout_id IS NULL AND due_from <= :today
+          ORDER BY (amount_minor >= 0), amount_minor DESC LIMIT 10000)     -- refunds first
   RETURNING amount_minor)
-INSERT INTO payout (payout_id, party_id, currency, pay_date, part, amount_minor, state)
-SELECT :po, :p, 'THB', :today, 1, sum(amount_minor), 'READY' FROM due
+INSERT INTO payout (payout_id, party_id, currency, pay_date, part, amount_minor, state, bank_ref)
+SELECT :po, :p, 'THB', :today, :next_part, sum(amount_minor), 'READY', :bank_ref FROM due
 HAVING sum(amount_minor) >= :smallest_payout;       -- 0 rows: too small or negative, ROLLBACK
 ```
 
@@ -253,13 +259,13 @@ Together with the −9,000 from the charge, we owe the hotel nothing for this tr
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** The order service sends 12,000 baht and four shares. We check the sum and save the plan. The gateway charges the card once. After "captured", one transaction writes the five lines. The order service hears "paid", and for the guest, the story ends here.
+**Say:** The order service sends 12,000 baht and four shares. We check the sum and save the plan. The gateway holds the money on the card, once. When all suppliers have confirmed, the order service says "collect". After "captured", one transaction writes the five lines. The order service hears "paid", and for the guest, the story ends here.
 
 After the stay, the shares are due. The job creates payout one for the hotel, 9,000 baht, and the bank says "paid".
 
 Now the failure. Payout two is for the taxi partner, 1,200 baht, and the bank refuses it. The account is closed. What do we undo? Nothing. The hotel keeps its money, and the guest had her ride. In our books, 1,200 baht for the taxi are simply open again. The partner gets a message and enters a new account. We check it and wait three days, because new bank details can also be a fraud. Then there's a new payout with a new ID.
 
-This time, the bank doesn't answer. Now I don't create another payout. I ask the bank: "What happened to payout five?" It says "paid". So the taxi has nothing open any more, and every share of this trip is done. It took some days longer. But nobody was paid twice, and nobody had to repair our books by hand.
+This time, the bank doesn't answer. Now I don't create another payout. I ask the bank: "What happened to payout five?" It says "paid". So the taxi has nothing open any more. Only the tax is left, and it's due on the first of February. It took some days longer. But nobody was paid twice, and nobody had to repair our books by hand.
 
 **Board:** diagram 2.
 
@@ -273,11 +279,11 @@ This time, the bank doesn't answer. Now I don't create another payout. I ask the
 
 **Say:** The first hot spot is our own fee account. Every payment writes a line to it, 1,160 a second. If I kept its balance in one row, all payments would wait for that row. So I only add lines. The balance of our own accounts is calculated later, because nobody has to decide anything with it in that second.
 
-The second one is a very large partner. A hotel chain with 5% of all bookings gets half a million shares a day. Marking half a million rows in one transaction takes too long and blocks other work. So one payout has at most 10,000 shares, and this chain gets fifty payouts. They're numbered parts, and that's why `part` is in the unique key.
+The second one is a very large partner. A hotel chain with 5% of all bookings gets half a million shares a day. Marking half a million rows in one transaction takes too long and blocks other work. So one payout has at most 10,000 shares, and this chain gets fifty payouts. They're numbered parts, and that's why `part` is in the unique key. A second run on the same day takes the next number.
 
 The third limit is outside. Each bank has a daily end time and a request limit. So every bank has its own queue, and the largest and most urgent payouts go first. If one bank is slow, only its own queue grows.
 
-If payments grow ten times, I add shards. New payments use the new layout, and the old ones stay where they are, because the ID names the shard. For two days, a repeated call is also looked up in the old place, as in question 3.
+If payments grow ten times, I add shards from a fixed day on. The order ID contains the day of the order. Older orders keep the old layout, and new orders use the new one. So no row moves, and a repeated call always finds the same shard.
 
 **Decision:** Add lines, don't update balances. Cut very large payouts into parts.
 
@@ -296,10 +302,11 @@ One more rule about events. The shares message contains the complete list of one
 | The order service asks twice | The same `idem_key` returns the same payment |
 | "Captured" arrives twice | `inbox` knows the event ID |
 | A shares message is read twice | The key `(party, journal, line)` exists already |
-| The payout job runs twice | The shares already have a payout ID |
+| The payout job runs twice | The shares already have a payout ID; the partner's row lets only one job in |
 | We send a payout again after a crash | The bank knows the payout ID |
 | The bank says "paid" twice | `UNIQUE (payout_id, kind)`: only one journal of each kind |
 | Somebody clicks "refund" twice | The refund is saved with its key first, so the second click finds the first refund |
+| Two people refund the same ride | `refunded_minor` can't be higher than this part of the trip |
 
 **Decision:** Every step has its own ID, saved before the step happens.
 
@@ -307,7 +314,7 @@ One more rule about events. The shares message contains the complete list of one
 
 **Say:** One row in this table isn't about technology. The most expensive attack on such a system is simple: somebody takes over a partner's account and changes the bank details one day before a large payout. So after a change, we wait three days, and we ask for a confirmation in a second way, for example by phone.
 
-I'd watch five signals. The difference between what we owe in the payment database, what we have paid, and the shares that are still open. It should be zero every morning. The age of the oldest payout without a clear result. The money that's due but not paid, by reason. The lines in the bank reports that match nothing. And the sum of negative balances, because this is money that partners owe us, and we may lose it.
+I'd watch five signals. For each partner, the difference between what we owe in the payment database, what we have paid, and the shares that are still open. It should be zero every morning. The age of the oldest payout without a clear result. The money that's due but not paid, by reason. The lines in the bank reports that match nothing. And the sum of negative balances, because this is money that partners owe us, and we may lose it.
 
 **Board:**
 
@@ -325,16 +332,16 @@ I'd watch five signals. The difference between what we owe in the payment databa
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** Inside one payment, everything is strictly consistent. Between the two databases, it takes some seconds, and nobody sees that. With the banks, it takes days, and that's normal in this business. After losing a region, I stop all payouts first. The new region may not know the last ones we sent. So we compare with the banks' lists of the last two days, and only then we continue. A payout that's one day late is much better than a night of double payouts.
+**Say:** Inside one payment, everything is strictly consistent. Between the two databases, it takes some seconds, and nobody sees that. With the banks, it takes days, and that's normal in this business. After losing a region, I stop all payouts first. Every payout is sent only after its copy has reached the second region. At night, nobody waits for that second. So the new region knows each payout that a bank can know, but maybe not the result. We ask the banks about all open ones, and only then we continue. A payout that's one day late is much better than a night of double payouts.
 
 **Board:**
 
 | Data | Copies | RPO | RTO |
 |---|---|---|---|
 | Payments, plans, journals | Synchronous standby in a second zone | 0 for a zone loss | 1–2 min per shard |
-| The same, region lost | Background copy in another region | Seconds, filled from the gateway and the provider | 15–30 min |
+| The same, region lost | Background copy in another region | Seconds, filled from the provider, because each charge carries its plan | 15–30 min |
 | Shares | The same two copies | Can be sent again from the payment database | 1 h |
-| Payouts, region lost | Background copy in another region | Seconds, compared with the banks | Next night, after the comparison |
+| Payouts, region lost | Copied to another region before they're sent | 0 for sent payouts; the results are asked again | Next night, after the comparison |
 | Reports from banks | Object storage in two regions | None needed: download again | Hours |
 
 **Decision:** Collecting money comes back in minutes. Paying out waits until we're sure.
@@ -382,21 +389,23 @@ The last two rows are the price of the simple design. If we hold other people's 
 
 **Answer to speak:** The guest gets her money now. She shouldn't wait because of our business with the partner. In our books, the refund is a new journal: the card provider gets 1,200 back from us, and the taxi partner owes us 1,200. For the partner, that's a share with a minus. The next payout adds up all shares. So if the partner has five new rides for 6,000, it receives 4,800, and the statement shows both numbers. If there are no new rides, the balance stays negative. After some weeks, we send an invoice. And if the partner disappears, it's our loss. That's why new partners get their money a bit later.
 
-**Deeper explanation:** Save the refund and reserve the amount in one transaction, before calling the gateway. The key stops the same refund from running twice. The reserved amount stops two support agents from giving back more than the guest paid.
+**Deeper explanation:** Save the refund and reserve the amount in one transaction, before calling the gateway. The key stops the same refund from running twice. The reserved amount stops two support agents from refunding the same ride with two different keys. So I reserve it on this part of the trip, not on the whole payment.
 
 ```sql
 BEGIN;
-INSERT INTO refund (refund_id, payment_id, idem_key, amount_minor, from_parties, state)
-VALUES ('rf_31', 'pay_9', :key, 120000, :parties, 'PENDING')
+INSERT INTO refund (refund_id, payment_id, idem_key, lines, state)
+VALUES ('rf_31', 'pay_9', :key, :lines, 'PENDING')
 ON CONFLICT (payment_id, idem_key) DO NOTHING;        -- 0 rows: a repeat, return that refund
-UPDATE payment SET refund_minor = refund_minor + 120000
- WHERE payment_id = 'pay_9' AND state = 'CAPTURED'
-   AND refund_minor + 120000 <= total_minor;          -- 0 rows: too much, ROLLBACK, also the refund
+UPDATE split_line s SET refunded_minor = refunded_minor + 120000
+  FROM payment p                                      -- one update for each part of the refund
+ WHERE s.payment_id = 'pay_9' AND s.line_no = 2 AND p.payment_id = s.payment_id AND p.state = 'CAPTURED'
+   AND refunded_minor + 120000 <= amount_minor;       -- 0 rows: already refunded, ROLLBACK everything
 COMMIT;
 -- then ask the gateway to refund, with the key rf_31
 -- "refunded": DONE, journal  provider -1,200, taxi +1,200, and a share of -1,200 for the taxi
--- "refused":  REFUSED, refund_minor - 120000, and a task for support
+-- "refused":  REFUSED, refunded_minor - 120000, and a task for support
 -- both only while the refund is PENDING, so a repeated answer changes nothing
+-- a crash before the call: a job finds refunds that are PENDING for a minute, and asks again with the same key
 ```
 
 If the share was still open, the plus and the minus meet in the same payout, and the taxi gets nothing for this ride. The code is the same in both cases.
@@ -452,7 +461,7 @@ For a refund, the guest expects exactly 342.86 dollars, even if the rate has mov
 
 **Answer to speak:** I never compare only the totals, because two mistakes can hide each other. I compare line by line, with our own IDs. There are three lists: our ledger, the provider's report, and the bank statement. Almost everything matches automatically. The rest falls into a few groups. Most of it is only time: it's in today's books and in tomorrow's report. So I wait two days before anybody looks at it. Then come fees that are different from the plan, and money that we never heard about because an event was lost. And a few cases are really strange, and those go to a person. We never change an old line. A correction is a new journal, with a reason and a name.
 
-**Deeper explanation:** With ten million payments a day and 0.01% open lines, that's 1,000 cases each morning. Too many for people, so most need an automatic answer.
+**Deeper explanation:** Ten million payments a day are fifty million lines. If 0.01% of them stay open, that's 5,000 lines, or about 1,000 payments, each morning. Too many for people, so most need an automatic answer.
 
 | What we see | Likely reason | Action |
 |---|---|---|
@@ -488,5 +497,6 @@ So even with such a product, somebody must know who is owed what. That's the led
 
 - **Prompt evidence:** the page linked at the top was read on 23 December 2026. It shows a level and an approximate month, and no note from the candidate. The demand for an "atomic" result is in the site's general text. See the [evidence ledger](evidence.md#8-marketplace-payment-splits).
 - **Already in this playbook:** [the older answer on payment orchestration](../individual-solutions/round3/04-payment-orchestration-layer.md) and [Part B of the payments chapter](../08-round3-payments-and-orchestration.md#part-b--multi-party-payment-orchestration). This answer keeps their main position: one charge, balanced entries in our own ledger, and payouts that finish later. It adds the second database by partner, the payout transaction and the flow for a returned payout. They assume 100 million operations a day; here it's the ten million payments of question 3.
-- **Checked while writing (25 December 2026), all from Stripe's documentation:** [separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers) for what a provider's split does and doesn't do, [payouts](https://docs.stripe.com/payouts#payout-failures), where a failed payout can come back up to five more business days later, and [how disputes work](https://docs.stripe.com/disputes/how-disputes-work) for the 120 days and the special rule for reservations.
+- **Checked while writing (25 December 2026), all from Stripe's documentation:** [separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers) for what a provider's split does and doesn't do, [payouts](https://docs.stripe.com/payouts#payout-failures), where a failed payout can come back up to five more business days later, [how disputes work](https://docs.stripe.com/disputes/how-disputes-work) for the 120 days and the special rule for reservations, and [metadata](https://docs.stripe.com/api/metadata), with up to 50 keys of 500 characters each, for the copy of the split plan.
+- **Tested on PostgreSQL 17:** the payout transaction with 120,000 shares, 2,000 refunds and two jobs at the same time (12 parts, every share once, the sum is exact), a change of the bank details during a payout, a payout that comes back, and two people who refund the same ride.
 - **My own reasoning:** the two databases, marking and summing shares in one statement, the waiting time after new bank details, the numbers and the follow-up answers. None of it describes Agoda's real system.

@@ -434,7 +434,7 @@ At peak, two seconds of lag is about 2,300 payments and 4,600 operations. The co
 | Report lines a day | 20M | 200M | 64 workers at 10,000 lines/s: about 5 minutes |
 | Unclear results a day | 10,000 | 100,000 | The settler scales with shards; people see only what's older than 24 hours |
 
-Adding shards: new payments use the new layout, and old ones stay where they are, because the shard number is in the ID. One trap is a retry that arrives just after the change. It would be sent to a different shard, where the unique rule can't see the first request. So for 48 hours, look for the caller's key in the old shard before creating a payment. The operation ID doesn't include the shard, so even a mistake here sends the provider the same key.
+Adding shards: new payments use the new layout, and old ones stay where they are, because the shard number is in the ID. One trap is a retry that arrives just after the change. It would be sent to a different shard, where the unique rule can't see the first request. So for 48 hours, look for the caller's key in the old shard before creating a payment. And during the change itself, new payments wait some seconds until all requests with the old layout are finished. Otherwise, the look could miss a payment that isn't saved yet. The operation ID doesn't include the shard, so even a mistake here sends the provider the same key.
 
 **Trade-off and limits:** Balances are up to one minute old. That's fine for reports. For a decision such as "may we pay this out?", read the entries of that one account directly.
 
