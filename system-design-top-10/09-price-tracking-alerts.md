@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,110 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
+**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -168,6 +168,7 @@ outbox(id PK, product_id, best_minor, listing_id, seen_at, published_at)
 alert(alert_id PK, user_id, product_id, target_minor, currency, state, fall_no,
         UNIQUE (user_id, product_id))   -- small index (product_id, target_minor) WHERE state = 'ARMED'
 message(alert_id, fall_no, listing_id, price_minor, seen_at, state, PRIMARY KEY (alert_id, fall_no))
+product_seen(product_id PK, last_event)          -- created with the first alert of a product
 ```
 
 **Decision:** Two normal databases. I choose the key for splitting now, and I split later.
@@ -204,7 +205,7 @@ For this shop, the 20,000 most popular items get ten checks a day. The others sh
 
 ### B. One fall, one alert (3 min)
 
-**Say:** When the best price of a product changes, the checker looks for armed alerts with a target at or above the new price. One transaction marks them as fired and writes the messages. If the same event comes again, they aren't armed any more, so nothing happens.
+**Say:** When the best price of a product changes, the checker looks for armed alerts with a target at or above the new price. One transaction marks them as fired and writes the messages. Each price event has a number, and I save the last number that I finished for each product. An older or equal one is skipped. The state alone isn't enough: after 479, 529 and a repeated 479, the alert would be armed again and send a second message.
 
 If a price moves between 479 and 481 all day, nobody wants ten messages. So a fired alert is armed again only when the price has gone 3% above the target.
 
@@ -213,7 +214,8 @@ There's one small gap. Maya sees 529 on the page. In this moment, the price fall
 **Board:**
 
 ```sql
--- the checker, one product at a time, 1,000 alerts per transaction
+-- the checker, one product at a time, 1,000 alerts per transaction; the event has number :n
+SELECT last_event FROM product_seen WHERE product_id = 77 FOR UPDATE;   -- >= :n: a repeat, stop
 WITH hit AS (SELECT alert_id FROM alert
               WHERE product_id = 77 AND state = 'ARMED' AND target_minor >= 47900
               LIMIT 1000 FOR UPDATE),
@@ -221,11 +223,13 @@ fired AS (UPDATE alert a SET state = 'FIRED', fall_no = fall_no + 1
             FROM hit WHERE a.alert_id = hit.alert_id
           RETURNING a.alert_id, a.fall_no)
 INSERT INTO message (alert_id, fall_no, listing_id, price_minor, seen_at, state)
-SELECT alert_id, fall_no, 5, 47900, :seen_at, 'NEW' FROM fired;      -- 0 rows: finished
+SELECT alert_id, fall_no, 5, 47900, :seen_at, 'NEW' FROM fired;
+-- fewer than 1,000 rows: this was the last block, so in the same transaction
+UPDATE product_seen SET last_event = :n WHERE product_id = 77;
 -- armed again:  state = 'FIRED' AND best price > target_minor * 1.03
 ```
 
-**Decision:** The state of the alert prevents double messages, not the queue.
+**Decision:** The alert's state and the number of the last event prevent double messages. The queue doesn't.
 
 ## 10. Critical flow [37–42 min | 5 min]
 
@@ -265,7 +269,7 @@ Results can arrive late or in the wrong order. A collector may see 529 at 10:00 
 |---|---|
 | The same check runs twice | Same price: only `seen_at` changes |
 | An old result arrives late | `seen_at` is older, so the current price stays |
-| A price event is read twice | The alerts are already `FIRED` |
+| A price event is read twice, even much later | Its number isn't higher than `last_event`, so it's skipped |
 | The sender dies after sending | It sends again with the same key; a phone can replace the first message, but an email can arrive twice |
 | A user creates the same alert twice | `UNIQUE (user_id, product_id)` |
 
