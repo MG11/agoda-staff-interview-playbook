@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="745" viewBox="0 0 1500 745" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
+<title id="t">Hotel search and reservation: search reads a copy in memory, booking asks the owner</title>
+<desc id="d">A searching guest uses the search API and in-memory search nodes, which save and load hourly snapshots. Hotel systems send updates through the hotel gateway to the property database and receive bookings back, and changes flow through a topic to the search nodes. A booking guest uses the booking service, which holds every night in the property database, pays through the payment gateway, and books outside suppliers through the supplier link.</desc>
+<defs>
+<marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
+</defs>
+<rect width="1500" height="745" fill="#FFFFFF"/>
+<text x="30" y="40" font-size="25" font-weight="bold" fill="#17222E">Hotel search and reservation: search reads a copy in memory, booking asks the owner</text>
+<text x="30" y="66" font-size="15.5" fill="#46535F">Three paths, each left to right: searching (top), hotel updates (middle), booking (bottom). Traffic and products are practice assumptions.</text>
+<g id="connectors" fill="none" stroke-width="2">
+<path id="g1--sapi" d="M190.0 148.0L278.0 148.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="sapi--idx" d="M448.0 148.0L794.0 148.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="hot--upd" d="M190.0 317.1L278.0 317.1" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="upd--hot" d="M278.0 357.5L190.0 357.5" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="upd--db" d="M448.0 317.1L536.0 317.2" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="db--upd" d="M536.0 357.7L448.0 357.5" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="idx--snap" d="M964.0 148.0L1052.0 148.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-start="url(#a)" marker-end="url(#a)"/>
+<path id="db--top" d="M706.0 336.0L794.0 336.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="top--idx" d="M879.0 293.0L879.0 194.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="lnk--top" d="M1052.0 336.0L964.0 336.0" stroke="#2C3E50" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<path id="lnk--ext" d="M1222.0 336.0L1310.0 336.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="g2--bk" d="M190.0 533.0L278.0 533.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="bk--db" d="M448.0 515.8L612.0 515.8Q621.0 515.8 621.0 506.8L621.0 382.0" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="bk--pay" d="M448.0 545.9L794.0 545.6" stroke="#2C3E50" marker-end="url(#a)"/>
+<path id="bk--lnk" d="M363.0 576.0L363.0 631.0Q363.0 640.0 372.0 640.0L1128.0 640.0Q1137.0 640.0 1137.0 631.0L1137.0 379.0" stroke="#2C3E50" marker-end="url(#a)"/>
+</g>
+<g id="g1">
+<rect x="20" y="105" width="170" height="86" rx="24" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="105.0" y="144.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Guest, searching</text>
+<text x="105.0" y="163.1" text-anchor="middle" font-size="15" fill="#46535F">city, dates, guests</text>
+</g>
+<g id="sapi">
+<rect x="278" y="105" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="363.0" y="144.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Search API</text>
+<text x="363.0" y="163.1" text-anchor="middle" font-size="15" fill="#46535F">filter, rank, page</text>
+</g>
+<g id="idx">
+<path d="M794 111A85.0 9 0 0 1 964 111V185A85.0 9 0 0 1 794 185Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M794 111A85.0 9 0 0 0 964 111" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="879.0" y="138.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Search nodes</text>
+<text x="879.0" y="157.6" text-anchor="middle" font-size="15" fill="#46535F">night prices in</text>
+<text x="879.0" y="176.6" text-anchor="middle" font-size="15" fill="#46535F">memory, by area</text>
+</g>
+<g id="snap">
+<path d="M1052 114A85.0 9 0 0 1 1222 114V182A85.0 9 0 0 1 1052 182Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M1052 114A85.0 9 0 0 0 1222 114" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="1137.0" y="138.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Snapshots</text>
+<text x="1137.0" y="157.6" text-anchor="middle" font-size="15" fill="#46535F">hourly, in object</text>
+<text x="1137.0" y="176.6" text-anchor="middle" font-size="15" fill="#46535F">storage</text>
+</g>
+<g id="hot">
+<rect x="20" y="293" width="170" height="86" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
+<rect x="24" y="297" width="162" height="78" rx="2" fill="none" stroke="#B4483E" stroke-width="1"/>
+<text x="105.0" y="332.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Hotel systems</text>
+<text x="105.0" y="351.1" text-anchor="middle" font-size="15" fill="#46535F">prices, limits</text>
+</g>
+<g id="upd">
+<rect x="278" y="293" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="363.0" y="322.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Hotel gateway</text>
+<text x="363.0" y="341.6" text-anchor="middle" font-size="15" fill="#46535F">updates in,</text>
+<text x="363.0" y="360.6" text-anchor="middle" font-size="15" fill="#46535F">bookings out</text>
+</g>
+<g id="db">
+<path d="M536 299A85.0 9 0 0 1 706 299V373A85.0 9 0 0 1 536 373Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
+<path d="M536 299A85.0 9 0 0 0 706 299" fill="none" stroke="#2E7D54" stroke-width="2"/>
+<text x="621.0" y="326.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Property DB</text>
+<text x="621.0" y="345.6" text-anchor="middle" font-size="15" fill="#46535F">stock per night,</text>
+<text x="621.0" y="364.6" text-anchor="middle" font-size="15" fill="#46535F">reservations</text>
+</g>
+<g id="top">
+<path d="M804 293H954A10 43.0 0 0 1 954 379H804A10 43.0 0 0 1 804 293Z" fill="#FFF3D6" stroke="#A0741A" stroke-width="2"/>
+<path d="M954 293A10 43.0 0 0 0 954 379" fill="none" stroke="#A0741A" stroke-width="2"/>
+<text x="871.0" y="332.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Changes topic</text>
+<text x="871.0" y="351.1" text-anchor="middle" font-size="15" fill="#46535F">split by area</text>
+</g>
+<g id="lnk">
+<rect x="1052" y="293" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="1137.0" y="332.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Supplier link</text>
+<text x="1137.0" y="351.1" text-anchor="middle" font-size="15" fill="#46535F">match, convert</text>
+</g>
+<g id="ext">
+<rect x="1310" y="293" width="170" height="86" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
+<rect x="1314" y="297" width="162" height="78" rx="2" fill="none" stroke="#B4483E" stroke-width="1"/>
+<text x="1395.0" y="332.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Outside suppliers</text>
+<text x="1395.0" y="351.1" text-anchor="middle" font-size="15" fill="#46535F">they own the stock</text>
+</g>
+<g id="g2">
+<rect x="20" y="490" width="170" height="86" rx="24" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="105.0" y="529.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Guest, booking</text>
+<text x="105.0" y="548.1" text-anchor="middle" font-size="15" fill="#46535F">one offer</text>
+</g>
+<g id="bk">
+<rect x="278" y="490" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="363.0" y="529.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Booking service</text>
+<text x="363.0" y="548.1" text-anchor="middle" font-size="15" fill="#46535F">order plan: Q4</text>
+</g>
+<g id="pay">
+<rect x="794" y="500" width="170" height="80" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
+<text x="879.0" y="536.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Payment gateway</text>
+<text x="879.0" y="555.1" text-anchor="middle" font-size="15" fill="#46535F">see question 3</text>
+</g>
+<g id="connector-labels" font-size="15.2" fill="#17222E">
+<rect x="207.2" y="123.5" width="53.6" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="234.0" y="137.7" text-anchor="middle">search</text>
+<rect x="490.3" y="123.5" width="261.5" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="621.0" y="137.7" text-anchor="middle">area, nights 10, 11 and 12, two adults</text>
+<rect x="203.0" y="292.6" width="62.1" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="234.0" y="306.8" text-anchor="middle">updates</text>
+<rect x="199.6" y="363.0" width="68.8" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="234.0" y="377.2" text-anchor="middle">bookings</text>
+<rect x="463.9" y="274.7" width="56.2" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="492.0" y="288.9" text-anchor="middle">apply if</text>
+<text x="492.0" y="306.9" text-anchor="middle">newer</text>
+<rect x="457.6" y="363.1" width="68.8" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="492.0" y="377.3" text-anchor="middle">bookings</text>
+<rect x="985.8" y="105.5" width="44.3" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="119.7" text-anchor="middle">save,</text>
+<text x="1008.0" y="137.7" text-anchor="middle">load</text>
+<rect x="723.2" y="311.5" width="53.6" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="750.0" y="325.7" text-anchor="middle">outbox</text>
+<rect x="838.7" y="225.0" width="80.6" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="879.0" y="239.2" text-anchor="middle">new prices</text>
+<text x="879.0" y="257.2" text-anchor="middle">and stock</text>
+<rect x="977.4" y="293.5" width="61.2" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="307.7" text-anchor="middle">supplier</text>
+<text x="1008.0" y="325.7" text-anchor="middle">prices</text>
+<rect x="1242.1" y="293.5" width="47.7" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1266.0" y="307.7" text-anchor="middle">fetch,</text>
+<text x="1266.0" y="325.7" text-anchor="middle">check</text>
+<rect x="204.7" y="490.5" width="58.7" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="234.0" y="504.7" text-anchor="middle">offer,</text>
+<text x="234.0" y="522.7" text-anchor="middle">reserve</text>
+<rect x="561.2" y="421.5" width="119.5" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="621.0" y="435.7" text-anchor="middle">hold every night,</text>
+<text x="621.0" y="453.7" text-anchor="middle">one transaction</text>
+<rect x="625.2" y="518.5" width="129.7" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="690.0" y="532.7" text-anchor="middle">authorize, capture</text>
+<rect x="553.0" y="612.5" width="394.1" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="750.0" y="626.7" text-anchor="middle">for a supplier offer: check the live price, then book it there</text>
+</g>
+<g id="legend" font-size="14" fill="#46535F">
+<path d="M30 718h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="723">synchronous call</text>
+<path d="M208 718h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="260" y="723">asynchronous message</text>
+<rect x="430" y="710" width="20" height="14" rx="3" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="1.5"/><text x="457" y="723">service</text>
+<rect x="530.338" y="710" width="20" height="14" rx="3" fill="#F1EAFB" stroke="#7350AE" stroke-width="1.5"/><text x="557.338" y="723">worker</text>
+<rect x="628.338" y="710" width="20" height="14" rx="3" fill="#E6F5EC" stroke="#2E7D54" stroke-width="1.5"/><text x="655.338" y="723">data store / cache</text>
+<rect x="795.624" y="710" width="20" height="14" rx="3" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.5"/><text x="822.624" y="723">queue / topic</text>
+<rect x="931.788" y="710" width="20" height="14" rx="3" fill="#FCEAE8" stroke="#B4483E" stroke-width="1.5"/><text x="958.788" y="723">external</text>
+</g>
+</svg>
