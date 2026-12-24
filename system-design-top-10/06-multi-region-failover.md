@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,340 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 20 minutes. That leaves about 22 minutes for questions, pauses and redirection.
+**Workload check:** about 2,450 words to say, or 19 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 20 minutes. That leaves about 21 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -73,8 +73,8 @@
 | Book, home far away | The same plus one trip: ≤ 1.3 s |
 | Copies in other regions | 99% of changes arrive within 5 s |
 | One region lost | Pages back in 3 min, bookings in 30 min |
-| Changes lost | 0 when a zone fails; up to 30 s when a region fails, and then repaired |
-| One room sold in two regions | 0 |
+| Changes lost | 0 when a zone fails; normally up to 30 s when a region fails, and then repaired |
+| Two regions confirm bookings for one hotel at the same time | Never |
 
 **Decision:** Pages move by themselves. Bookings move when a person says so.
 
@@ -86,7 +86,7 @@ Then I look at copying. Hotels change 35,000 rows a second at peak. With 300 byt
 
 One row in the table costs the most money: the spare servers.
 
-**Board:** From question 5: 50M searches and 500,000 bookings a day, 3,470 changed rows/s on average, 10× peak, 803 GB per database copy after a year. New: 4 hotel pages of 50 KB per search. 300 B per changed row between regions. Traffic: Asia 50%, Europe 30%, US 20%. 30% of bookings are for a hotel with its home in another region. A region that catches up applies 100,000 rows/s. Round trips: US–Asia 230 ms, Asia–Europe 170 ms, Europe–US 90 ms.
+**Board:** From question 5: 50M searches and 500,000 bookings a day, 3,470 changed rows/s on average, 10× peak, 803 GB per database copy after a year. New: 4 hotel pages of 50 KB per search. 300 B per changed row between regions. Traffic: Asia 50%, Europe 30%, US 20%. 30% of bookings and exact offers are for a hotel with its home in another region. A region that catches up applies 100,000 rows/s. Round trips: US–Asia 230 ms, Asia–Europe 170 ms, Europe–US 90 ms.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -117,7 +117,7 @@ Two small ideas keep us safe. The lease is a permission with an end time: "Asia 
 | Hotel | `hotel_id → shard_id` | 1M rows, about 30 MB, in memory in every region |
 | Lease | `shard_id, epoch` | 30 s long, renewed every 10 s |
 | Change | `shard_id, epoch, position` | The full state of some nights, never "minus one" |
-| Copy position | `region, shard_id` | The last change that this region has applied |
+| Copy position | `region, shard_id, table` | Everything up to this change is applied in this table |
 
 **Decision:** The shard is the unit of failure and of movement. Sixteen things are easy to move and easy to practice with.
 
@@ -163,7 +163,8 @@ shard_home(shard_id PK, home_region, standby_region, epoch,
 
 -- in every region
 hotel_shard(hotel_id PK, shard_id)             -- in memory, changes rarely
-copy_position(shard_id PK, epoch, position)
+copy_position(shard_id, table_name, epoch, position,          -- everything up to here is applied
+              PRIMARY KEY (shard_id, table_name))
 
 -- in the PostgreSQL of each shard, next to the tables of question 5
 shard_lease(shard_id PK, epoch, valid_until)
@@ -177,7 +178,7 @@ shard_lease(shard_id PK, epoch, valid_until)
 
 The second path is booking. The booking API in the US asks the home directory where hotel nine lives, and remembers the answer for five seconds. It forwards the booking to Asia over a connection that's always open, because opening a new one would take several trips. Asia's booking service does one normal transaction, if its lease is valid. A second zone confirms it. Europe gets it a few seconds later.
 
-The third path moves a home. The lease keeper in Asia asks the directory every ten seconds: "May we go on for thirty seconds more?" It writes the end time into Asia's own database. If the permission runs out, that database refuses every change to rooms. A trigger on the tables does this, so no program can forget the check. Only the repair tool is exempt.
+The third path moves a home. The lease keeper in Asia asks the directory every ten seconds: "May we go on for thirty seconds more?" It writes the end time into Asia's own database. If the permission runs out, that database refuses every change to rooms, whoever sends it.
 
 Outside probes test each region from three places. They really open a page and make a test booking. For pages, the global routing reacts to that by itself. For bookings, the failover control shows a person what it sees. When she says yes, it does the steps in a fixed order: close the old lease, promote the copy in Europe, repair, and only then write the new home.
 
@@ -195,38 +196,33 @@ Outside probes test each region from three places. They really open a page and m
 
 **Say:** The dangerous moment isn't when Asia is dead. It's when we believe that Asia is dead, and it's still selling. We can't tell it to stop, because the network is exactly what's broken. So Asia must stop by itself.
 
-That's the job of the lease. The keeper starts counting thirty seconds from before it asked. The directory counts from when it answered, so Asia's time always ends first. Before every change, a trigger checks that ten seconds are left, and the database ends every transaction after five. So the last commit happens safely before the end. The other side waits for the full thirty seconds plus five more, because two clocks never run at exactly the same speed. Then it opens Europe. There's no moment with two homes.
+That's the job of the lease. The keeper starts counting thirty seconds from before it asked. The directory counts from when it answered, so Asia's time always ends first. A trigger in the database checks the lease before every change, so no program can forget it. And the booking service looks at it once more after the commit, before it says "confirmed". This second look matters. A commit can hang, for example when the second zone doesn't answer, and no time limit stops it. So the rule is: no guest hears "confirmed" after the lease has ended. The other side waits for the full thirty seconds plus five more, because two clocks never run at exactly the same speed. Only then does it open Europe.
 
 The lease also limits the damage. A region that is cut off can sell for about twenty seconds more, and Europe won't know about those bookings. With a lease of ten minutes, it would be ten minutes of bookings.
 
 **Board:**
-
-```sql
--- in the property database, before every INSERT, UPDATE or DELETE on the room tables
-CREATE FUNCTION need_lease() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF current_user <> 'repair' AND NOT EXISTS (
-     SELECT 1 FROM shard_lease WHERE valid_until > clock_timestamp() + interval '10 seconds')
-  THEN RAISE EXCEPTION 'NOT_HOME'; END IF;
-  RETURN NULL;
-END $$;           -- used by one trigger per table: BEFORE ... FOR EACH STATEMENT
--- all other roles that write have transaction_timeout = '5s' (PostgreSQL 17 or newer)
-```
 
 ```text
 lease keeper, every 10 s:
   t0 = the database's clock, read BEFORE asking the directory
   "yes"             -> valid_until = t0 + 30 s
   "no" or no answer -> change nothing; the lease runs out by itself
+
+database, before every change of rooms (a trigger; only the repair tool is exempt):
+  less than 10 s left   -> error NOT_HOME
+
+booking service, after COMMIT:
+  valid_until still in the future  -> "confirmed"
+  already over                     -> no confirmation; the same key works at the new home
 ```
 
-The booking service also compares the epoch of a forwarded request before it starts, so the caller gets a clear `NOT_HOME` with the new address.
+Clocks may run a little fast or slow, but they must not jump back. If the database's clock and the keeper's own steady clock disagree, the keeper ends the lease at once.
 
 ### B. What a far copy may answer (3 min)
 
 **Say:** The US copy is usually less than five seconds behind. For a page, that's fine. For the exact offer, it isn't, because we promise that price for ten minutes. So the offer comes from the home, and it costs one trip of 230 milliseconds.
 
-The interesting case is the guest's own booking. She books and opens "my trips". The list is empty, because the US copy hasn't got her booking yet. So she books again. To prevent that, each booking answer carries a version: shard, epoch and position. The app sends it with the next read. If the US copy has reached that version, it answers. If it hasn't, the API gets this one booking from the home and adds it to the list.
+The interesting case is the guest's own booking. She books and opens "my trips". The list is empty, because the US copy hasn't got her booking yet. So she books again. To prevent that, each booking answer carries a version: shard, epoch and position. The app sends it with the next read. If the table behind "my trips" in the US has applied everything up to that version, it answers. If it hasn't, the API gets this one booking from the home and adds it to the list.
 
 **Board:**
 
@@ -235,7 +231,7 @@ The interesting case is the guest's own booking. She books and opens "my trips".
 | Texts, reviews, prices in search | The local copy | Some seconds old, and we show from when |
 | Exact price and free rooms | The home | We keep this promise for 10 minutes |
 | Book, change, cancel | The home | One writer |
-| "My trips" just after booking | The local copy if it has version `s4:12:88124`, otherwise the home | Nobody should book twice out of fear |
+| "My trips" just after booking | The local copy if it has everything up to `s4:12:88124`, otherwise the home | Nobody should book twice out of fear |
 
 **Decision:** Time limits protect us when the network is silent. Versions protect the user when a copy is late.
 
@@ -245,7 +241,7 @@ The interesting case is the guest's own booking. She books and opens "my trips".
 
 Now the failure. At ten o'clock, Asia is cut off. Its lease keeper gets no answer, and by 10:00:20 Asia's database refuses bookings by itself. Pages work everywhere, and travelers in Asia reach Europe within three minutes. For Asian hotels, the button says "try again in a few minutes".
 
-At 10:06, the people on call decide to move. The directory gives no more leases for epoch twelve, and we wait thirty-five seconds. Then we promote the copy in Europe. It's still closed, because the lease that was copied with it is over. That's good, because up to thirty seconds of bookings may be missing there, and a room could look free when it isn't. Only the repair tool may write now. It compares the last fifteen minutes with the payment providers and with the hotels, and adds what's missing. We also ask the hotels to send their last changes again. At 10:18, the directory names Europe as the home, with epoch thirteen, and people can book again.
+At 10:06, the people on call decide to move. The directory gives no more leases for epoch twelve, and we wait thirty-five seconds. Then we promote the copy in Europe. It's still closed, because the lease that was copied with it is over. That's good, because up to thirty seconds of bookings may be missing there, and a room could look free when it isn't. Only the repair tool may write now. It takes everything since 9:45, that's fifteen minutes before the last copied change, and compares it with the payment providers and the hotels. Every payment carries the reservation ID, the room type and the nights, so a missing booking can be written again. We also ask the hotels to send their last changes again. In the same ten minutes, each moved shard gets a second copy in another zone of Europe. At 10:18, the directory names Europe as the home, with epoch thirteen, and people can book again.
 
 When Asia returns, epoch twelve is over. Its database stays closed until we rebuild it.
 
@@ -264,8 +260,6 @@ When Asia returns, epoch twelve is over. Its database stays closed until we rebu
 If it's still too much, I switch off the extras in a fixed order: recommendations first, then price calendars, then large photos. Search and booking come last.
 
 The second limit is catching up. After one hour without a line at peak, up to 125 million changes wait. A region can apply 100,000 a second while 35,000 new ones arrive, so it needs about half an hour. Closed nights go first and prices later, in two lanes as in question 5.
-
-The directory isn't a bottleneck. It has sixteen rows and less than two lease renewals a second.
 
 **Board:**
 
@@ -302,7 +296,7 @@ There's a second trap. Asia's very last changes may have reached the US, but nev
 
 **Say:** Most of this table is about machines. But the most likely way to lose all regions together is our own work: a bad release, a wrong setting, an expired certificate. More regions don't help against that. So every change goes to one region first, stays there for an hour, and then goes to the next one. A setting is also a change.
 
-I'd watch five signals. How far each copy is behind, for each shard and region. How much time the leases have left when they're renewed. The share of the load that each region would have if its biggest neighbor failed. The number of hotels whose rows differ between two copies, from a nightly check. And the number of days since we last moved a shard on purpose. If that number grows, our plan is getting old.
+I'd watch five signals. How far each copy is behind, for each shard and region. Above thirty seconds, that's an alarm, because then my number for lost bookings isn't true any more. How much time the leases have left when they're renewed. The share of the load that each region would have if its biggest neighbor failed. The number of hotels whose rows differ between two copies, from a nightly check. And the number of days since we last moved a shard on purpose. If that number grows, our plan is getting old.
 
 **Board:**
 
@@ -319,7 +313,7 @@ I'd watch five signals. How far each copy is behind, for each shard and region. 
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** For the rooms of one hotel, I choose consistency. If Asia can't prove that it's still the home, it stops booking, even for guests next door. For pages, I choose availability. Each kind of data has its own target, because the price is so different. The thirty seconds have two parts. If the region dies at once, we miss up to five seconds that weren't copied yet. If it's only cut off, it can go on selling until its lease ends.
+**Say:** For the rooms of one hotel, I choose consistency. If Asia can't prove that it's still the home, it stops booking, even for guests next door. For pages, I choose availability. The thirty seconds have two parts. If the region dies at once, we miss what wasn't copied yet, normally less than five seconds. If it's only cut off, it goes on selling until its lease ends. And I'm honest about the limit: a lost booking that neither the hotel nor the payment provider knows can't be repaired, so its room could be sold again. If the business can't accept that, we save a small receipt in a second region before we confirm.
 
 **Board:**
 
@@ -335,7 +329,7 @@ I'd watch five signals. How far each copy is behind, for each shard and region. 
 
 ## 15. Recap and questions [57–60 min | 3 min]
 
-**Say (1 minute):** Every region has a full copy of all hotels, so a user in the US opens a hotel in India at local speed. Each hotel has one home region, and all bookings go there. That costs 230 milliseconds and saves us from selling a room twice.
+**Say (1 minute):** Every region has a full copy of all hotels, so a user in the US opens a hotel in India at local speed. Each hotel has one home region, and all bookings go there. That costs 230 milliseconds, and two regions never sell the same room at the same time.
 
 My three main decisions are one home for each shard, a lease that ends by itself, and a fixed order for failover: close, wait, promote, repair, open. The bottleneck is spare capacity. I need 165% of the peak, and these servers have to run before the disaster.
 
@@ -366,7 +360,7 @@ The main trade-off is that up to thirty seconds of bookings can be missing after
 
 Some databases do the last option for you. DynamoDB global tables, for example, use "last writer wins" in their default mode. For a room, that means a confirmed booking disappears without an error.
 
-**Trade-off and limits:** With one home, a guest's booking depends on two regions: hers and the hotel's. That's the price for never having to say "sorry, your room was sold twice".
+**Trade-off and limits:** With one home, a guest's booking depends on two regions: hers and the hotel's. That's the price for one clear answer about each room.
 
 **Likely cross-question:** "Would a counter that merges automatically work, like a CRDT?" It would add up both sales correctly, and the result would be minus one. It counts well, but it can't say no.
 
@@ -376,15 +370,15 @@ Some databases do the last option for you. DynamoDB global tables, for example, 
 
 **Answer to speak:** I'd pay for it only where it matters. Most of our writes are price changes, up to 35,000 rows a second, and hotels can send those again. Bookings are only 58 a second. So before we tell a guest "confirmed", we save a small receipt in a second region and wait for the answer. From Asia to Europe, that's 170 milliseconds more, on a step that already takes a second. No guest will notice. Price changes keep the fast background copy. The harder question is what we do when Europe doesn't answer. Then we ask the US to store the receipt. Only if both are silent do we stop confirming, and in that case, Asia is probably the one that's cut off.
 
-**Deeper explanation:** The receipt has the reservation ID, the hotel, the nights, the guest's reference, the payment ID and the price, about 300 bytes.
+**Deeper explanation:** The receipt has everything that we need to write the booking again: the reservation ID, the hotel, the room type, the nights, the number of rooms, the state, the guest's reference, the payment ID, the price, the currency and the cancellation rule. That's about 400 bytes.
 
 ```text
-1. Asia: commit the booking                      -- as before
+1. Asia: commit, and look at the lease again     -- as before
 2. Asia -> Europe: save the receipt, wait        -- about 170 ms; no answer in 1 s: try the US
 3. answer the guest: "confirmed"
 ```
 
-If we crash between 1 and 3, the guest has no answer, and her next try with the same key finds the booking. After a failover, the repair tool reads the receipts of the last fifteen minutes from both other regions and adds each booking that Europe's copy doesn't have. Then the repair doesn't depend on the hotels or the payment provider any more. Cancellations need a receipt too. Otherwise, a cancelled booking comes back to life.
+If we crash between 1 and 3, the guest has no answer, and her next try with the same key finds the booking. After a failover, the repair tool starts fifteen minutes before the last copied change, not fifteen minutes before now. It reads all receipts since then from both other regions and adds each booking that Europe's copy doesn't have. Then the repair doesn't depend on the hotels or the payment provider any more. Cancellations need a receipt too. Otherwise, a cancelled booking comes back to life.
 
 **Trade-off and limits:** "Zero" means that no confirmed booking disappears. It doesn't mean that every price is up to date. And confirming now needs two regions to be healthy, so it's a little less available.
 
@@ -405,6 +399,22 @@ If we crash between 1 and 3, the guest has no answer, and her next try with the 
 | US from Asia only | All 5, if the network can go through Europe | All hotels |
 | Everyone from everyone | 1, 2 and 2 | Nobody, until one line is back |
 
+How the database enforces the end of a lease:
+
+```sql
+-- in the property database, before every INSERT, UPDATE or DELETE on the room tables
+CREATE FUNCTION need_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user <> 'repair' AND NOT EXISTS (
+     SELECT 1 FROM shard_lease WHERE valid_until > clock_timestamp() + interval '10 seconds')
+  THEN RAISE EXCEPTION 'NOT_HOME'; END IF;
+  RETURN NULL;
+END $$;           -- used by one trigger per table: BEFORE ... FOR EACH STATEMENT
+-- transaction_timeout = '5s' ends slow transactions early, but it doesn't limit the COMMIT itself
+```
+
+Two more rules make this safe. The booking service checks the lease again after the commit, before it confirms. And when the second zone takes over inside Asia, the new main copy starts without a lease and asks for a new one, because its clock may be different.
+
 **Trade-off and limits:** A cut of five minutes delays about 870 of Asia's bookings on an average day, and 8,700 at peak. Some guests won't come back. I'd show the business this number. They may prefer a longer lease with more bookings to repair.
 
 **Likely cross-question:** "Why exactly thirty seconds?" It's a balance. Shorter, and each small network problem stops the sales. Longer, and a region that's cut off sells more rooms that the new home doesn't know about.
@@ -419,13 +429,15 @@ If we crash between 1 and 3, the guest has no answer, and her next try with the 
 
 ```text
 planned move of shard 4, Europe -> Asia
-1. Europe stops accepting changes and gives its lease back      -- no 35 s wait needed
-2. wait until Asia has applied the last position                -- a few seconds
-3. directory: home = Asia, epoch 14, standby = Europe
-4. forwarded bookings get NOT_HOME, ask the directory, and go to Asia
+1. Europe ends its own lease: the trigger refuses every new change
+2. Europe waits until no change is running any more, then notes the last position
+                                        -- LOCK TABLE ... IN SHARE MODE waits for all of them
+3. Asia applies everything up to this position                  -- a few seconds
+4. directory: home = Asia, epoch 14, standby = Europe           -- no 35 s wait needed
+5. forwarded bookings get NOT_HOME, ask the directory, and go to Asia
 ```
 
-The failover can't do step 2, because the old home doesn't answer. That's the whole difference between losing seconds and losing nothing.
+Step 2 is easy to forget. A change that started before step 1 can still commit after it, and Asia would never hear about it. The failover can't do steps 2 and 3, because the old home doesn't answer. That's the whole difference between losing seconds and losing nothing.
 
 **Trade-off and limits:** Until we move back, guests in Asia wait 170 milliseconds more for each booking. That's a small price, so there's no reason to hurry on the same night.
 
@@ -477,5 +489,5 @@ In practice, the database is the easy part. Personal data usually escapes throug
 - **Prompt evidence:** the guide linked at the top is a third-party summary, and its counts can't be checked. See the [evidence ledger](evidence.md#6-multi-region-failover-and-replication).
 - **Already in this playbook:** [the chapter on the key-value store and architecture review](../09-round3-kv-and-architecture-review.md) covers quorums between regions, and [the architecture comparison](../individual-solutions/round3/07-compare-architectures.md) names the home region as a pattern. The numbers for hotels, searches and changes come from [question 5](05-hotel-reservation-search.md).
 - **Books:** Alex Xu, *System Design Interview*, Volume 1, chapter 1, names three problems for several data centers: sending traffic to the right one, keeping data in sync, and testing in every place. This answer covers all three.
-- **Checked while writing (25 December 2026):** AWS on [disaster recovery with Aurora Global Database](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html) says that a failover usually loses seconds, that stopping the old writer is only a best effort, and that commits can be blocked when every copy is too far behind; AWS on [DynamoDB global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html) describes "last writer wins"; PostgreSQL added [`transaction_timeout`](https://www.postgresql.org/docs/release/17.0/) in version 17.
-- **My own reasoning:** the lease enforced by a trigger (tried on PostgreSQL 17, together with the five-second limit), the epoch before the version number, the five steps of the failover, the receipt, the numbers and the follow-up answers. None of it describes Agoda's real system.
+- **Checked while writing (25 December 2026):** AWS on [disaster recovery with Aurora Global Database](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html) says that a failover usually loses seconds, that stopping the old writer is only a best effort, and that commits can be blocked when every copy is too far behind; AWS on [DynamoDB global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html) describes "last writer wins"; PostgreSQL added [`transaction_timeout`](https://www.postgresql.org/docs/release/17.0/) in version 17. I also tried the rules on a PostgreSQL 17 server: the trigger refuses every writer without a lease, the time limit doesn't stop a commit that waits for the second zone, and the table lock waits for changes that are still running.
+- **My own reasoning:** the lease with a check before and after each change, the epoch before the version number, the five steps of the failover, the receipt, the numbers and the follow-up answers. None of it describes Agoda's real system.

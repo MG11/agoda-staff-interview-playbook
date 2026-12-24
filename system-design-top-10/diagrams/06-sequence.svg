@@ -51,10 +51,10 @@
 <rect x="556.9" y="351.0" width="138.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M378.0 375H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="626.0" y="368.0" text-anchor="middle" font-size="14.5" fill="#17222E">6. forward, epoch 12</text>
-<rect x="915.0" y="392.0" width="167.2" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<rect x="915.0" y="392.0" width="184.1" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M874.0 421h34v24h-32" fill="none" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
-<text x="918.0" y="414.0" font-size="14.5" fill="#17222E">7. lease valid 10 s more?</text>
-<text x="918.0" y="431.0" font-size="14.5" fill="#17222E">Then one transaction</text>
+<text x="918.0" y="414.0" font-size="14.5" fill="#17222E">7. lease valid? Commit. Still</text>
+<text x="918.0" y="431.0" font-size="14.5" fill="#17222E">valid? Then say yes</text>
 <rect x="525.9" y="460.0" width="200.3" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M874.0 484H378.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
 <text x="626.0" y="477.0" text-anchor="middle" font-size="14.5" fill="#17222E">8. accepted, version 12:88124</text>
@@ -79,9 +79,9 @@
 <rect x="1174.9" y="770.0" width="142.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M1370.0 794H1122.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="1246.0" y="787.0" text-anchor="middle" font-size="14.5" fill="#17222E">14. promote the copy</text>
-<rect x="1019.0" y="809" width="206.0" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
-<text x="1122.0" y="827" text-anchor="middle" font-size="14" fill="#17222E">10:08–10:18: compare 15 min</text>
-<text x="1122.0" y="844" text-anchor="middle" font-size="14" fill="#17222E">with payments and hotels</text>
+<rect x="995.3" y="809" width="253.4" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
+<text x="1122.0" y="827" text-anchor="middle" font-size="14" fill="#17222E">10:08–10:18: compare with payments</text>
+<text x="1122.0" y="844" text-anchor="middle" font-size="14" fill="#17222E">and hotels, from 09:45 on</text>
 <rect x="806.6" y="865.0" width="382.8" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M1370.0 889H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="998.0" y="882.0" text-anchor="middle" font-size="14.5" fill="#17222E">15. home of shard 4 = Europe, epoch 13 starts after 88116</text>
