@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,240 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,370 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 25 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -72,10 +72,10 @@
 | Work for one search | ≤ 5 ms of CPU for all its prices |
 | One exact offer | ≤ 1 ms for the calculation, no network call |
 | A new rule | Live everywhere 1 minute after its last test step |
-| A bad rule | Stopped everywhere within 1 minute |
+| A bad rule in a test | Noticed within 3 minutes, gone everywhere 1 minute later |
 | Rule tools are down | Prices continue with the last good version |
 | Limits of the contract | 0 prices outside them |
-| Explanation | For every exact offer, for 90 days; for a booking, as long as the booking |
+| Explanation | For a booking, as long as the booking; for other offers, 90 days |
 
 **Decision:** First correct and repeatable, then fast. The editing tools may fail; the calculation may not.
 
@@ -107,7 +107,7 @@ Now all searches together need 23 CPU cores at peak. That's so little that the e
 
 ## 5. Core entities [13–16 min | 3 min]
 
-**Say:** A rule has conditions, one action, a group and a priority. If a person changes it, it gets a new revision, and the old one stays. All active rules of one market together are a rule set, and a rule set has a version. It never changes. So "Thailand, version 41" means the same thing today and in a year. Each market has its own rule set, so a mistake for Thailand can't touch Japan.
+**Say:** A rule has conditions, one action, a group and a priority. If a person changes it, it gets a new revision, and the old one stays. All active rules of one market together are a rule set, and a rule set has a version. It never changes. It also names the version of the calculation, because the code is part of the result too. So "Thailand, version 41" means the same thing today and in a year. Each market has its own rule set, so a mistake for Thailand can't touch Japan.
 
 The facts are everything a rule may ask about. The time of the request is one of them, because rules start and end. The engine never looks at its own clock. The list is short and approved. That keeps out things that must not influence a price, such as a guest's name.
 
@@ -116,7 +116,7 @@ The facts are everything a rule may ask about. The time of the request is one of
 | Entity | Key | Notes |
 |---|---|---|
 | Rule | `rule_id, revision` | Conditions, one action, group, priority, start and end |
-| Rule set | `market, version` | All rules at one moment; never changed |
+| Rule set | `market, version` | All rules at one moment, and the version of the calculation; never changed |
 | Facts | Per request | Time of the request, hotel, chain, area, nights, dates, demand level, member level, coupon |
 | Price | Per request | Total, version, and the list of steps |
 | Rollout | `market` | Stable version, test version, share of guests |
@@ -156,7 +156,7 @@ PUT  /v1/markets/TH/active-version   {"version":41,"seen_rev":18}
 
 **Say:** The rules live in PostgreSQL. It's a tiny database, so I don't split it. Every change is a new row, with the author, the approver and the reason. The database itself makes sure that nobody approves their own rule.
 
-A rule set is a file in object storage. Its name contains the market and the version, and we store its hash. Files are perfect here: they never change, they can be copied everywhere, and an old version is just an old file.
+A rule set is a file in object storage. Its name contains the market and the version, and we store its hash. Files are perfect here: they never change, they can be copied everywhere, and an old version is just an old file. I keep it as long as a booking may need it.
 
 The price log is large and simple. Nobody updates it, and we read it by day, or by offer. So it goes into a column store, split by day and market, and I drop whole days after ninety.
 
@@ -166,19 +166,20 @@ The price log is large and simple. Nobody updates it, and we read it by day, or 
 rule(rule_id, revision, market, rule_group, priority, valid_from, valid_to,
      body JSONB, state, author, approver, reason,
      PRIMARY KEY (rule_id, revision), CHECK (approver <> author))   -- index (market, state)
-rule_set(market, version, parent_version, changed_rules, file_name, file_hash, created_at,
+rule_set(market, version, calc_version, parent_version, changed_rules, file_name, file_hash, created_at,
      PRIMARY KEY (market, version))
 rollout(market PK, stable_version, test_version, test_percent, rev)
 
 -- column store, one partition per day and market
-price_log(day, market, offer_id, version, facts, steps, total_minor, shown_or_offer, at)
+price_log(day, market, offer_id, version, inputs, steps, total_minor, shown_or_offer, at)
+          -- inputs: the hotel's price, the lowest price, the currency and all facts
 ```
 
 **Decision:** A small database for decisions, files for the machines, a log for questions. Each does one job.
 
 ## 8. Architecture [24–31 min | 7 min]
 
-**Say:** I'll draw three paths. The top one is a price. A guest asks for a hotel. The search or offer service gets the hotel's price and the lowest allowed price from the property database, and calls the engine. The engine is a library in the same process. It has the rule set and the demand levels in memory, so it doesn't ask anybody. The price and its steps go to the log afterwards.
+**Say:** I'll draw three paths. The top one is a price. A guest asks for a hotel. For a search, the hotel's price and the lowest allowed price are already in the memory of the search node, as in question 5. For an exact offer, we read them fresh from the property database. Then we call the engine, a library in the same process. It has the rule set and the demand levels in memory, so it doesn't ask anybody. The price and its steps go to the log afterwards. The signed offer carries the version and all inputs, and the booking keeps them. So a booking can always explain its price, even if the log has lost a line.
 
 The bottom path is a new rule. The author saves a draft. The compiler checks it, adds it to the current set, and writes a new file, version 42. Nobody uses it yet. The simulator takes last week's requests from the log, calculates them again with version 42, and reports: how many prices change, who pays more, who pays less, and how often the lowest price is reached. The approver reads this report. If she says yes, the rollout control starts with 1% of the guests in that market.
 
@@ -186,7 +187,7 @@ The machines load the new file next to the old one, check the hash and a few tes
 
 The third path is demand. A job counts searches and bookings for each area and night, and sends a level from 0 to 100 every five minutes. For the engine, that's just one more fact.
 
-Every minute, each engine reports its prices for each version to the rollout control. If version 42 behaves differently from the test, the control goes back by itself.
+Every minute, each engine reports its prices for each version to the rollout control. If version 42 behaves differently from the test, the control goes back by itself. And a machine may use a test version only while it hears from the control. After one minute of silence, it goes back to version 41.
 
 **Board:** diagram 1.
 
@@ -220,7 +221,7 @@ Tiers are another trap. "10% off from seven nights" can mean every night, or onl
 
 **Say:** The first trick is an index. Most rules name a hotel, a chain or an area. So the compiler makes lists: rules by hotel, by chain, by area, and a short list for everyone. For one hotel, I pick its lists and get about thirty rules out of 4,000.
 
-The second trick uses the 30% limit. The search sorts by price. I start with the hotels that have the lowest price before the rules. After some hundred hotels, I have twenty good results. Now I look at the next hotel. If its price minus 30% is still higher than my twentieth result, it can't win, and neither can any hotel after it. So I stop. I'll assume that this leaves a tenth of the hotels and four combinations each. That's 2,000 prices instead of 100,000. If she sorts by rating, it's even easier: I only calculate the twenty hotels on the page.
+The second trick uses the 30% limit. The search sorts by price. I start with the hotels that have the lowest price before the rules. After some hundred hotels, I have twenty good results. Now I look at the next hotel. If its price minus 30% is still higher than my twentieth result, it can't win, and neither can any hotel after it. So I stop. Inside a hotel, I do the same with its twenty combinations: the cheapest first, and stop when the next one can't win. I'll assume that a tenth of the hotels and four combinations in each are left. That's 2,000 prices instead of 100,000. If she sorts by rating, it's even easier: I only calculate the twenty hotels on the page.
 
 **Board:** 3,000 hotel rules → 3 for this hotel; 800 chain rules → 4; 180 area rules → 3; 20 rules for everyone → 20. Together 30.
 
@@ -258,16 +259,17 @@ The second limit is people. 500 changes a day is a lot, but only one version per
 
 **Say:** Should I cache prices? No. A price depends on the hotel, the dates, the member level, the coupon and the demand, so the same question rarely comes twice. And a call to a shared cache takes about 500 microseconds, while the calculation takes two. The cache would be slower, and it could be wrong. What I keep in memory is the input: the rule set and the demand levels.
 
-One guest must stay on one version. So I don't use chance for each request. I calculate a number from the guest's ID or session, and it decides between version 41 and 42. Search, hotel page and offer all calculate the same number, so she sees the same price everywhere. Only in the minute of a switch can it differ, and then the page shows the new price and asks for a yes.
+One guest must stay on one version. So I don't use chance for each request. I calculate a number from the guest's ID or session, and it decides between version 41 and 42. Search, hotel page and offer all calculate the same number, so she stays on one version. The price can still change between two pages, if the demand or the hotel's own price changes. Then the page shows the new price and asks for a yes. Only the signed offer fixes the amount.
 
 **Board:**
 
 | Repeat or lost message | What makes it harmless |
 |---|---|
-| "New version" arrives twice | The machine already has version 42 |
+| "New version" arrives twice, or an old one arrives late | Its `rev` isn't higher than the one the machine has, so it's ignored |
 | "New version" is lost | Every machine asks for the current version every 30 s |
 | The compiler runs twice | Same rules, same file, same hash |
 | Two people change the rollout together | `seen_rev` is right only once |
+| The automatic stop for 42 comes after somebody has started 43 | It also names the `rev` that it measured, so nothing happens |
 | The guest books twice with one offer | The idempotency key from question 5 |
 
 **Decision:** Cache the inputs, never the prices.
@@ -285,13 +287,14 @@ One guest must stay on one version. So I don't use chance for each request. I ca
 | A new machine can't load any version | It doesn't take traffic; the others continue |
 | The demand job stops | After 30 minutes, the level counts as normal, so nobody pays extra for old data |
 | A bad rule or combination | The limits hold, the test share stops, back within a minute |
+| A machine can't reach the rollout control | A test version ends there after 1 minute; the stable version continues |
 | The price log is slow | The machine keeps lines for some minutes, then drops samples, never offers |
 
 **Decision:** The limits protect us in the first second, the rollout control after three minutes, and the report before all of that.
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** For the rules, I want consistency: one list of versions and one clear active version per market. For calculating, I want availability: a machine continues with its version, even if it can't reach anybody. For up to a minute, two machines can have different versions. I accept that, because the signed offer fixes the price before the guest pays.
+**Say:** For the rules, I want consistency: one list of versions and one clear active version per market. For calculating, I want availability: a machine continues with its stable version, even if it can't reach anybody. For up to a minute, two machines can have different versions. I accept that, because the signed offer fixes the price before the guest pays.
 
 **Board:**
 
@@ -299,7 +302,7 @@ One guest must stay on one version. So I don't use chance for each request. I ca
 |---|---|---|---|
 | Rules, approvals, rollouts | Synchronous standby in a second zone, background copy in another region | 0 for a zone; seconds for a region | 1–2 min; 15–30 min. Prices continue |
 | Rule set files | Object storage in two regions, and in the memory of every machine | None needed: can be built again | None |
-| Price log | 3 copies | Minutes of samples | Hours |
+| Price log | 3 copies; a booking has its own copy of the inputs | Minutes, but nothing for bookings | Hours |
 | Demand levels | Memory | None needed | 5 min: the next calculation |
 
 **Decision:** An hour without new rules is acceptable. A minute without prices isn't.
@@ -339,7 +342,7 @@ I'd start with the first column and use an expression only for the few rules tha
 
 **Trade-off and limits:** A new kind of action needs developers. If the business changes its mind every week, this will feel slow, and I should say that early.
 
-**Likely cross-question:** "What if the engine itself changes?" The code is also part of the result. So a new engine version first runs next to the old one on real traffic, without being used. We switch only when all sampled prices are the same.
+**Likely cross-question:** "What if the engine itself changes?" The code is also part of the result. So every rule set names the version of its calculation. The machines have the last two, and the tool for explanations has all of them. A new calculation starts like a new rule: a new rule set, the same test on old traffic, and then 1% of the guests.
 
 ### Follow-up 2: another currency
 
@@ -444,5 +447,5 @@ This API runs on its own machines. Then even a mistake in the limits can't touch
 
 - **Prompt evidence:** both pages linked at the top were read on 23 December 2026. They show a level and an approximate month, and no note from a candidate. See the [evidence ledger](evidence.md#7-dynamic-pricing-rules).
 - **Already in this playbook:** [the older answer on pricing rules](../individual-solutions/round2/06-dynamic-pricing-rules.md) and [Part C of the pricing chapter](../04-round2-pricing-and-tracking.md#part-c--dynamic-pricing-rules-system). This answer keeps their main ideas: rules as typed data, a fixed order, whole versions, and two meanings of a tier. They count 20,000 calculations a second as an example. Here, the number comes from the hotel searches of question 5, so it's much larger. For partner prices, see also [the page on prices for outside vendors](../individual-solutions/round2/04-flight-pricing-external-vendors.md).
-- **Checked while writing (25 December 2026):** the [introduction to the Common Expression Language](https://github.com/google/cel-spec), for what a small and safe expression language promises.
+- **Checked while writing (25 December 2026):** the [introduction to the Common Expression Language](https://github.com/google/cel-spec), for what a small and safe expression language promises. I also tested the early stop with random hotels and rules. In 1,500 small searches, it found exactly the same first twenty hotels as calculating everything. With 5,000 hotels and twenty combinations each, it calculated less than 1% of the prices, so the 2% in section 4 are careful.
 - **My own reasoning:** the early stop that uses the discount limit, comparing a new version with the prediction of its test, the numbers and the follow-up answers. None of it describes Agoda's real system.
