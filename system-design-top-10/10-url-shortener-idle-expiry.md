@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,080 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 29 minutes for questions, pauses and redirection.
+**Workload check:** about 2,100 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -158,7 +158,8 @@ I need two abilities from the store. The first is a conditional write: "change t
 ```text
 link          key: code
               long_url, owner_id, state (ACTIVE, BLOCKED, DELETED), created_at,
-              used_at, ends_at, delete_after        -- delete_after is the store's own deletion time
+              used_at, ends_at, delete_after,       -- delete_after is the store's own deletion time
+              rev                                   -- grows with every change of the row
 own_name      key: name       -> code, reserved_until
 owner_links   key: owner_id, sort: created_at  -> code
 number_block  key: "links"    -> next_number
@@ -175,7 +176,7 @@ Then comes the small extra step. If `used_at` is older than 24 hours, the servic
 
 From the right comes the creator. The link API checks the address against a list of dangerous sites. It takes the next number from its own block, turns it into a code, and saves the row. The block has 10,000 numbers, so the API asks the counter only once every few seconds, even at peak.
 
-If a link is blocked or deleted, the API changes the row and removes it from the cache. After sixty seconds, the CDN has forgotten it too.
+If a link is blocked or deleted, the API changes the row and writes the new state into the cache. It doesn't just remove the entry. Otherwise, a server that has read the old row a moment earlier could put it back. After sixty seconds, the CDN has forgotten the old answer too.
 
 **Board:** diagram 1.
 
@@ -210,7 +211,8 @@ Why 24 hours after the last mark, and not "once per calendar day"? With calendar
 ```text
 click on code c at time t
   row = memory, cache or database
-  if row.state != ACTIVE or t >= row.ends_at:        answer 410
+  if row.state != ACTIVE or t >= row.ends_at:        read the database once, to be sure;
+                                                     still ended or blocked: answer 410
   if t - row.used_at > 24 h:
       update row: used_at = t, ends_at = t + 31 days, delete_after = t + 38 days
          only if  state = ACTIVE  and  ends_at > t  and  used_at < t
@@ -263,6 +265,8 @@ But I can still use the CDN for sixty seconds. I don't need to see every click. 
 | Two servers save the same mark | `used_at < t`: the older time never replaces the newer one |
 | A late mark is saved twice | The same condition |
 | "Create" is sent twice | The `Idempotency-Key` returns the same code |
+| An old row reaches the cache after a block | The cache keeps the row with the higher `rev` |
+| A cached row says "ended", but another server has just saved a use | We ask the database before we answer 410 |
 | A blocked link is still in the CDN | For at most 60 s; for dangerous links, we also tell the CDN to remove it |
 | The database deletes a row late | `ends_at` already gives 410 |
 
@@ -283,7 +287,7 @@ I'd watch five signals. The time of a redirect at our servers. The share of clic
 | Late marks are more than 1 hour old | No link ends until they're saved |
 | The number counter is down | Each API server still has its block. With 8 servers at peak, that's about a minute, so each one keeps a second block ready |
 | The CDN fails | Clicks come to us directly: 116,000/s; servers for this peak must exist |
-| A dangerous link gets through | Block it, remove it from the caches, check all links of the same owner |
+| A dangerous link gets through | Block it, tell all caches, check all links of the same owner |
 
 **Decision:** When in doubt, a link lives longer. One extra day hurts nobody.
 
@@ -414,7 +418,7 @@ A click on a name needs two lookups: from the name to the code, and from the cod
 
 ```text
 1. link row: state = BLOCKED                   -- the truth
-2. remove the link from the link cache         -- at once
+2. link cache: the new row with a higher rev   -- at once, an old row can't replace it
 3. servers keep links in memory for ≤ 60 s     -- gone after a minute
 4. CDN: ≤ 60 s, plus an explicit removal       -- seconds
 ```

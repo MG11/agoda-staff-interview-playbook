@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,080 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
+**Workload check:** about 2,110 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -176,7 +176,7 @@ message(alert_id, fall_no, listing_id, price_minor, seen_at, state, PRIMARY KEY 
 
 **Say:** I'll draw three paths. The middle row collects prices. The scheduler finds listings that are due and puts them into the queue of their shop. Each shop has its own queue, so a slow shop never blocks another one. The collectors take one task at a time and stay below the shop's limit. They read the price and publish what they saw. The task contains the last known price. So if the new one is different, the collector also saves the page. We'll need that when something goes wrong.
 
-The price worker asks three questions. Is this still the same product? Is the price plausible? Is it new? If it's new, one transaction closes the old period, opens a new one, and writes to the outbox if the best price of the product has changed.
+The price worker asks three questions. Is this still the same product? Is the price plausible? Is it new? If it's new, one transaction closes the old period, opens a new one, and writes to the outbox if the best price of the product has changed. All results of one product go to the same worker, one after the other. Otherwise, two shops that change at the same moment could give us a wrong best price.
 
 The bottom row sends alerts. The alert checker reads the changes and marks matching alerts as fired, together with one message for each. The sender takes the messages and gives them to an email or push provider.
 

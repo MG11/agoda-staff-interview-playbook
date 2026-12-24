@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,220 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,240 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -109,7 +109,7 @@ Now all searches together need 23 CPU cores at peak. That's so little that the e
 
 **Say:** A rule has conditions, one action, a group and a priority. If a person changes it, it gets a new revision, and the old one stays. All active rules of one market together are a rule set, and a rule set has a version. It never changes. So "Thailand, version 41" means the same thing today and in a year. Each market has its own rule set, so a mistake for Thailand can't touch Japan.
 
-The facts are everything a rule may ask about. The list is short and approved. That keeps rules fast, and it keeps out things that must not influence a price, such as a guest's name.
+The facts are everything a rule may ask about. The time of the request is one of them, because rules start and end. The engine never looks at its own clock. The list is short and approved. That keeps out things that must not influence a price, such as a guest's name.
 
 **Board:**
 
@@ -117,7 +117,7 @@ The facts are everything a rule may ask about. The list is short and approved. T
 |---|---|---|
 | Rule | `rule_id, revision` | Conditions, one action, group, priority, start and end |
 | Rule set | `market, version` | All rules at one moment; never changed |
-| Facts | Per request | Hotel, chain, area, nights, dates, demand level, member level, coupon |
+| Facts | Per request | Time of the request, hotel, chain, area, nights, dates, demand level, member level, coupon |
 | Price | Per request | Total, version, and the list of steps |
 | Rollout | `market` | Stable version, test version, share of guests |
 
@@ -141,7 +141,8 @@ POST /v1/rules
 409 {"code":"OVERLAP","with":"r_64","reason":"same group, same priority"}
 
 price(rule_set="TH:41", base=1200000, lowest=1000000, currency="THB",
-      facts={"hotel":"h_7","chain":"c_3","nights":3,"demand":82,"member":"GOLD","coupon":"NEW500"})
+      facts={"at":"2027-01-03T08:02:00Z","hotel":"h_7","chain":"c_3","nights":3,
+             "demand":82,"member":"GOLD","coupon":"NEW500"})
 -> {"total":1084000, "rule_set":"TH:41",
     "steps":[["r_210","High demand",+60000],["r_87","Gold member",-126000],["r_555","NEW500",-50000]]}
 
@@ -231,7 +232,7 @@ The second trick uses the 30% limit. The search sorts by price. I start with the
 
 Meanwhile, the business team wants 15% off for chain three, which owns this hotel. The author saves the rule, the compiler builds version 42, and the simulator runs last week's traffic. It predicts that 1% of the chain's prices will reach the lowest allowed price. That's fine, so a second person approves, and 1% of the guests get version 42.
 
-Now the failure. The coupon only started today, so last week's traffic didn't contain it. With the new rule and the coupon together, the price would be 9,139. The contract says at least 10,000, so the guest pays 10,000. Nobody loses money below the contract. But 40% of the chain's prices are now at the limit, and the test predicted 1%. After three minutes, the rollout control stops version 42, and one minute later everyone has version 41 again. The author gets a message with the reason.
+Now the failure. The coupon only started today, so last week's traffic didn't contain it. With the new rule and the coupon together, the price would be 9,139. The contract says at least 10,000, so the guest pays 10,000, and we never sell below the contract. But 40% of the chain's prices are now at the limit, and the test predicted 1%. After three minutes, the rollout control stops version 42, and one minute later everyone has version 41 again. The author gets a message with the reason.
 
 A few guests still have an offer from version 42. We keep it. It's our mistake, not theirs, and it's only for ten minutes.
 

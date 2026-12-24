@@ -84,7 +84,7 @@
 
 Then I look at copying. Hotels change 35,000 rows a second at peak. With 300 bytes each and three streams between regions, that's only 31 megabytes a second. The line isn't the problem. The distance is. If every commit in Asia waited for Europe, it would take 170 milliseconds more, and the same night could be booked only about six times a second. So I copy in the background, and I accept that some seconds can be missing. Let me count them: thirty seconds of Asia's bookings is 870 at peak. That's a list we can repair, but it isn't zero.
 
-The last row costs the most money: spare servers.
+One row in the table costs the most money: the spare servers.
 
 **Board:** From question 5: 50M searches and 500,000 bookings a day, 3,470 changed rows/s on average, 10× peak, 803 GB per database copy after a year. New: 4 hotel pages of 50 KB per search. 300 B per changed row between regions. Traffic: Asia 50%, Europe 30%, US 20%. 30% of bookings are for a hotel with its home in another region. A region that catches up applies 100,000 rows/s. Round trips: US–Asia 230 ms, Asia–Europe 170 ms, Europe–US 90 ms.
 

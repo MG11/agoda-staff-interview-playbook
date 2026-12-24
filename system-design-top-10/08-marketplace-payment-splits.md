@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,120 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -265,7 +265,7 @@ The second one is a very large partner. A hotel chain with 5% of all bookings ge
 
 The third limit is outside. Each bank has a daily end time and a request limit. So every bank has its own queue, and the largest and most urgent payouts go first. If one bank is slow, only its own queue grows.
 
-If payments grow ten times, I add shards by payment. A new shard gets new payments, and the old ones stay where they are, because the ID names the shard.
+If payments grow ten times, I add shards. New payments use the new layout, and the old ones stay where they are, because the ID names the shard. For two days, a repeated call is also looked up in the old place, as in question 3.
 
 **Decision:** Add lines, don't update balances. Cut very large payouts into parts.
 
