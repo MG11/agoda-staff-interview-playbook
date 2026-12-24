@@ -56,10 +56,10 @@
 <rect x="344.5" y="455.0" width="315.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M130.0 479H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="502.0" y="472.0" text-anchor="middle" font-size="14.5" fill="#17222E">8. POST /reservations: offer + Idempotency-Key</text>
-<rect x="901.9" y="490.0" width="192.2" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<rect x="885.8" y="490.0" width="224.4" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M874.0 531H1122.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
-<text x="998.0" y="507.0" text-anchor="middle" font-size="14.5" fill="#17222E">9. lock 3 nights in date order,</text>
-<text x="998.0" y="524.0" text-anchor="middle" font-size="14.5" fill="#17222E">all have a room: held + 1</text>
+<text x="998.0" y="507.0" text-anchor="middle" font-size="14.5" fill="#17222E">9. save the key, then lock 3 nights</text>
+<text x="998.0" y="524.0" text-anchor="middle" font-size="14.5" fill="#17222E">in date order: held + 1 each</text>
 <rect x="941.3" y="542.0" width="361.4" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M874.0 566H1370.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="1122.0" y="559.0" text-anchor="middle" font-size="14.5" fill="#17222E">10. authorize, then capture (order plan from question 4)</text>

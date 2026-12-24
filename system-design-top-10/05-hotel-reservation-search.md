@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,040 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 28 minutes for questions, pauses and redirection.
+**Workload check:** about 2,100 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -196,7 +196,7 @@ Search nodes save a snapshot every hour. A new node loads the last snapshot and 
 
 ### A. Every night, or none (3 min)
 
-**Say:** The transaction locks the night rows in date order, checks each one, and then adds one to `held`. The order matters. If one guest locks the 11th and then the 12th, while another locks the 12th and then the 11th, both wait forever. With one fixed order, that can't happen.
+**Say:** The transaction first saves the reservation with the guest's key. If this key exists already, it's a repeated call, and I return the first reservation. I have to do this before I count rooms. Otherwise, a guest who took the last room and lost our reply would try again, meet her own hold, and hear "sold out". Then the transaction locks the night rows in date order, checks each one, and adds one to `held`. The order of the nights matters. If one guest locks the 11th and then the 12th, while another locks the 12th and then the 11th, both wait forever. With one fixed order, that can't happen.
 
 If the second guest had to wait for a lock, the database checks the condition again on the new values. So the second guest sees the room as gone, gets fewer rows than nights, and we roll back.
 
@@ -206,6 +206,9 @@ The hold lasts thirty minutes. After payment, a second transaction moves each ni
 
 ```sql
 BEGIN;
+INSERT INTO reservation (..., idem_key, state, hold_until)
+VALUES (..., :key, 'HELD', now() + interval '30 minutes')
+ON CONFLICT (guest_id, idem_key) DO NOTHING;           -- 0 rows: a repeat, return that reservation
 SELECT night FROM night_stock                          -- must return 3 rows
  WHERE hotel_id = 7 AND room_type_id = 2
    AND night BETWEEN '2027-01-10' AND '2027-01-12'
@@ -213,9 +216,8 @@ SELECT night FROM night_stock                          -- must return 3 rows
  ORDER BY night FOR UPDATE;
 UPDATE night_stock SET held = held + 1, rev = rev + 1  -- the same three nights
  WHERE hotel_id = 7 AND room_type_id = 2 AND night BETWEEN '2027-01-10' AND '2027-01-12';
-INSERT INTO reservation (..., 'HELD', now() + interval '30 minutes', ...);
 INSERT INTO outbox ...;                                -- one row: the new state of these nights
-COMMIT;                                                -- fewer than 3 rows: ROLLBACK
+COMMIT;                                  -- fewer than 3 rows: ROLLBACK, also the reservation
 ```
 
 ### B. Search from memory (3 min)
@@ -266,7 +268,7 @@ The same events fill a small table that is split by guest, for the "my trips" pa
 
 | Repeat | What makes it harmless |
 |---|---|
-| The guest clicks "reserve" twice | `UNIQUE (guest_id, idem_key)` on the hotel's shard |
+| The guest clicks "reserve" twice | The key is saved before the rooms are counted, so the second call finds the first reservation |
 | A hotel's update arrives late or twice | Applied only if `version > source_version` |
 | A change event is read twice | The search node keeps the highest `rev` |
 | The timer and the payment touch the same hold | Each update checks the current state, so one of them wins |

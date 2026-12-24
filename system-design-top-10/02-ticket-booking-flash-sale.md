@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,710 words to say, or 13 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 31 minutes for questions, pauses and redirection.
+**Workload check:** about 1,760 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 30 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -197,12 +197,15 @@ The cursor is also a number. If your place is below it, you may enter. The contr
 
 ### B. The hold transaction (3 min)
 
-**Say:** The transaction does three things: check the account's limit, take the seats, and save the hold. I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell. Releasing or confirming a hold is a transaction of the same kind: the seats, the hold and the account's counter always change together.
+**Say:** The transaction does three things, in this order: save the hold with the buyer's key, check the account's limit, and take the seats. The key comes first for a reason. If our reply gets lost, the browser sends the same request again. Then the key exists already, and I return the first hold. If I looked at the seats first, the buyer would meet her own hold and hear "just taken". I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell. Releasing or confirming a hold is a transaction of the same kind: the seats, the hold and the account's counter always change together.
 
 **Board:**
 
 ```sql
 BEGIN;
+INSERT INTO hold (hold_id, event_id, account_id, state, expires_at, idem_key)
+VALUES (:h, :e, :a, 'ACTIVE', now() + interval '10 minutes', :key)
+ON CONFLICT (event_id, account_id, idem_key) DO NOTHING;    -- 0 rows: a repeat, return that hold
 INSERT INTO account_limit (event_id, account_id, held, sold)
 VALUES (:e, :a, 0, 0) ON CONFLICT DO NOTHING;               -- first time: create the row
 UPDATE account_limit SET held = held + 2                    -- must change 1 row
@@ -212,8 +215,8 @@ SELECT seat_id FROM seat                                    -- must return 2 row
  ORDER BY seat_id FOR UPDATE NOWAIT;
 UPDATE seat SET state = 'HELD', hold_id = :h
  WHERE event_id = :e AND seat_id IN ('B12','B13');
-INSERT INTO hold ...; INSERT INTO hold_item ...;
-COMMIT;                                                     -- any wrong count: ROLLBACK
+INSERT INTO hold_item ...;
+COMMIT;                                       -- any other wrong count: ROLLBACK, also the hold
 
 UPDATE section_stock SET held = held + 2                    -- standing: 0 rows, try next bucket
  WHERE event_id = :e AND section_id = 'F' AND bucket = :b
@@ -257,7 +260,7 @@ Events leave through the outbox, so an order can't be confirmed without its tick
 | Repeat | What makes it harmless |
 |---|---|
 | Joining twice or on two devices | The place is computed from the account, so it's the same place |
-| Sending the hold twice | `UNIQUE (event_id, account_id, idem_key)` returns the first hold |
+| Sending the hold twice | The key is saved before the seats are checked, so the second call finds the first hold |
 | Clicking pay twice | `hold_id UNIQUE` allows one order per hold |
 | Sending the charge again | The provider runs one attempt key only once |
 | Receiving the event twice | Ticket ID = order + seat; the second insert does nothing |
