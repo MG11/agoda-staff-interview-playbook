@@ -4,6 +4,23 @@ Every supplied prompt has its own standalone answer using the 15-step HLD struct
 
 Each answer starts with its respective original source link and a **What was asked** summary. The linked source audit identifies reported constraints and evidence caveats; the remaining solution is practice synthesis, not a source-provided answer. Numeric estimates, SLOs, APIs, and technology choices are design assumptions unless explicitly identified as reported constraints.
 
+## Newer 60-minute versions of some questions
+
+*Added 2026-12-25.* Eight topics on this page also have a newer answer that is written to be spoken in 60 minutes, in [the top ten in study order](../system-design-top-10/README.md). Read the newer one first if you prepare for a system design round. The pages below stay useful for more depth.
+
+| Topic | On this page | Newer version |
+|---|---|---|
+| Flight search across suppliers | Round 3, question 1 | [1](../system-design-top-10/01-flight-search-aggregation.md) |
+| Ticket and concert booking | Round 3, questions 2 and 8 | [2](../system-design-top-10/02-ticket-booking-flash-sale.md) |
+| Payment gateway | Round 3, question 5 | [3](../system-design-top-10/03-payment-gateway-10m-dau.md) |
+| Order orchestration | Round 3, question 3 | [4](../system-design-top-10/04-order-orchestration.md) |
+| Hotel inventory | Round 2, question 14 | [5](../system-design-top-10/05-hotel-reservation-search.md), with the reservation added |
+| Pricing rules | Round 2, question 6 | [7](../system-design-top-10/07-dynamic-pricing-rules.md) |
+| Payment orchestration | Round 3, question 4 | [8](../system-design-top-10/08-marketplace-payment-splits.md) |
+| Price tracking | Round 2, question 7 | [9](../system-design-top-10/09-price-tracking-alerts.md) |
+
+Multi-region failover (6) and the URL shortener (10) exist only there.
+
 ## How to read each solution
 
 Start with the **beginner guide**: the concrete story, actors, scope, and glossary. Then read the **HLD walkthrough** to understand each component and trace a request, background processing, and failure recovery. Read the **issue explanations** next: each connects a risk to an example, business impact, fix, and trade-off. Finally, return to the original 15-step solution for capacity, contracts, deeper design, and interview practice.

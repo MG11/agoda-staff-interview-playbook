@@ -1,6 +1,6 @@
 # Agoda system design: the top ten in study order
 
-Ten system-design questions in the order I'd study them. Each answer fits one 60-minute interview: 15 timed steps, two diagrams, and four to six follow-up answers for deeper questions.
+Ten system-design questions in the order I'd study them. Each answer fits one 60-minute interview: 15 timed steps, two diagrams, and six follow-up answers for deeper questions.
 
 **The order is a recommendation.** It weighs how direct the evidence is, how well the topic fits a Staff backend role at a travel company, and how much new ground each question covers. It is not a measured frequency, and it does not predict your interview.
 

@@ -50,6 +50,8 @@ and the [coverage record](13-three-pass-review-and-coverage.md) to find study ga
 The research dates and evidence statuses below remain historical observations;
 these reading instructions do not constitute a new external audit.
 
+*Added 2026-12-25:* a later research pass, with dates, levels and sources for each prompt, is in the [evidence ledger of the top ten](system-design-top-10/evidence.md). It adds reports that this page doesn't have, for example a Staff Round 3 report on flight aggregation and a URL shortener.
+
 ## Evidence policy
 
 Use three labels throughout this guide:

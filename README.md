@@ -1,6 +1,6 @@
 # Agoda Staff Backend Interview Playbook
 
-Last updated: 2026-12-06
+Last updated: 2026-12-25
 
 This folder is a single preparation resource for the two design-heavy rounds commonly reported for Agoda Staff/Lead backend roles:
 
@@ -15,7 +15,7 @@ Public candidate reports are anecdotal and the loop can change by team, location
 
 ### Preparing for a system design round? Start here
 
-[**Top ten system-design questions, in study order**](system-design-top-10/README.md): each is a complete 60-minute answer with timed steps, two diagrams and follow-up answers. The index shows which of the ten are written so far. The [evidence ledger](system-design-top-10/evidence.md) lists who reported each prompt and when; it is separate from the study order.
+[**Top ten system-design questions, in study order**](system-design-top-10/README.md): all ten are complete 60-minute answers with timed steps, two diagrams and six follow-up answers. The [evidence ledger](system-design-top-10/evidence.md) lists who reported each prompt and when; it is separate from the study order.
 
 ### Start here if the technical language feels unfamiliar
 

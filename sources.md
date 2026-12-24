@@ -1,6 +1,6 @@
 # Public Source Index
 
-Research date: 2026-11-29; technical and regulatory references added 2026-12-03.
+Research date: 2026-11-29; technical and regulatory references added 2026-12-03. Reports found on 2026-12-23 are listed in the [evidence ledger of the top ten](system-design-top-10/evidence.md).
 
 Candidate reports are anecdotal. Dates generally reflect the page/report date visible in public search results, not independent verification of when the interview occurred.
 
