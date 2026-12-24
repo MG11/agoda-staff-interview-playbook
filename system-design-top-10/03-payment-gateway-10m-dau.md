@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,800 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 31 minutes for questions, pauses and redirection.
+**Workload check:** about 1,870 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 30 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -83,12 +83,12 @@
 
 Storage grows by about 50 GB a day. The most interesting number is the last one. If only one payment in a thousand has no clear answer, that's 10,000 a day. People can't fix that by hand, so recovery must be automatic.
 
-**Board:** 10M payments a day, 10× peak, 2 provider calls and 5 status reads per payment, 5 KB stored per payment.
+**Board:** 10M payments a day, 10× peak. Per payment: 2 provider calls, 5 status reads, 15 rows and 5 KB stored. 5 KB per request in, 2 KB per status answer out.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
 | Payments (writes) | 10M ÷ 86,400 | 116/s; peak 1,160/s | Throughput isn't the hard part |
-| Status reads | 50M ÷ 86,400 | 579/s; peak 5,790/s | Read replicas |
+| Status reads | 50M ÷ 86,400 | 579/s; peak 5,790/s, or 724/s per shard | The primary answers, so a status is never old |
 | Provider calls | 1,160 × 2 | 2,320/s | Limits agreed per provider |
 | Calls open at once | × 1 s; × 5 s when slow | 2,320; 11,600 | A cap per provider |
 | Rows written | 1,160 × 15 | 17,400/s | 8 shards, about 2,200/s each |
@@ -139,7 +139,9 @@ POST /v1/payments/p3_8f2c/refunds    Idempotency-Key: bk_77-ref-1
 {"amount_minor":400000,"reason":"ONE_NIGHT_CANCELLED"}
 
 POST /v1/provider-events/stripe      signed by the provider
-200                                  only after the event is saved
+{"id":"evt_5","type":"captured",
+ "metadata":{"payment_id":"p3_8f2c","op_id":"op_2"}}
+200                                  as soon as the event is saved; it is applied afterwards
 ```
 
 Key errors: `400` missing key, `422` same key with a different body, `409` first request still running. If the bank asks the customer for more proof, the answer contains `next_action`.
@@ -148,15 +150,15 @@ Key errors: `400` missing key, `422` same key with a different body, `409` first
 
 ## 7. Database [20–24 min | 4 min]
 
-**Say:** I'd use PostgreSQL. A payment change, its ledger entries and its outgoing message must be saved together or not at all, and that's a transaction. I'd start with eight shards. The shard is chosen by the caller and its key, and the shard number is part of the payment ID. So a retry always lands on the same shard, where a unique rule catches it. The limits on capture and refund are database checks. Two refunds at the same moment can't both use the last hundred baht.
+**Say:** I'd use PostgreSQL. A payment change, its ledger entries and its outgoing message must be saved together or not at all, and that's a transaction. I'd start with eight shards. The shard is chosen by the caller and its key, and the shard number is part of the payment ID. So a retry always lands on the same shard, where a unique rule catches it. Provider events find their shard the same way: every request we send carries the payment ID and the operation ID as metadata, and the event brings them back. The limits on captures and refunds are database checks, and we reserve the amount before we call the provider. So two refunds at the same moment can't both use the last hundred baht.
 
 **Board:**
 
 ```sql
 payment(payment_id PK, caller_id, order_ref, currency, status, provider,
-        authorized_minor, captured_minor, refunded_minor, refund_pending_minor,
-        auth_expires_at, version,
-        CHECK (captured_minor <= authorized_minor),
+        authorized_minor, captured_minor, capture_pending_minor,
+        refunded_minor, refund_pending_minor, auth_expires_at, version,
+        CHECK (captured_minor + capture_pending_minor <= authorized_minor),
         CHECK (refunded_minor + refund_pending_minor <= captured_minor))
 idempotency(caller_id, idem_key, request_hash, payment_id, response,
         PRIMARY KEY (caller_id, idem_key))
@@ -164,7 +166,8 @@ operation(op_id PK, payment_id, type, amount_minor, provider, provider_ref,
         state, next_check_at)                    -- index (state, next_check_at)
 ledger_entry(journal_id, line_no, account, debit_minor, credit_minor, currency,
         PRIMARY KEY (journal_id, line_no))
-provider_event(provider, event_id, payload,      PRIMARY KEY (provider, event_id))
+provider_event(provider, event_id, payment_id, payload, processed_at,
+        PRIMARY KEY (provider, event_id))        -- index on rows not processed yet
 outbox(id PK, payment_id, type, payload, published_at)
 ```
 
@@ -178,7 +181,7 @@ outbox(id PK, payment_id, type, payload, published_at)
 
 A booking service calls the Payment API with a key. The API saves the payment and a pending operation. Then the router asks the risk service and chooses a provider. The adapter for that provider gets the card from the vault and makes the call.
 
-Now the part people forget: how we learn the result. There are three ways. The first is the direct reply. The second is a signed event from the provider to our webhook receiver. The third is the settler, a worker that looks for operations with no answer and asks the provider. All three write through the same conditional update, so the order doesn't matter.
+Now the part people forget: how we learn the result. There are three ways. The first is the direct reply. The second is a signed event from the provider. Our webhook receiver saves it, answers 200, and applies it right after. The third is the settler, a worker that looks for operations with no answer and asks the provider. All three write through the same conditional update, so the order doesn't matter.
 
 Results leave through the outbox to an events topic, and booking services listen there. Finally, once a day, the reconciler reads the provider's report and the bank statement and compares them with our ledger.
 
@@ -194,9 +197,11 @@ Results leave through the outbox to an events topic, and booking services listen
 
 ### A. The answer that never comes (3 min)
 
-**Say:** Each operation is saved as PENDING before we call. So a crash can't leave a charge that we don't know about. If the provider doesn't answer, or answers with a 500, I save UNKNOWN. A 500 is unknown too, because the provider may have taken the money before it failed.
+**Say:** Each operation is saved as PENDING before we call. So a crash can't leave a charge that we don't know about. Then there are two kinds of unclear result, and both are saved as UNKNOWN.
 
-The settler looks up the operation by our ID. If it can't, it sends the same request with the same key, and the provider returns its first result instead of charging again. That is safe only while the provider remembers the key. Stripe, for example, can forget a version 1 key after 24 hours. After that, a resend could be a new charge, so we stop resending and only look up.
+The first is no answer at all. The settler looks up the operation. If it can't, it sends the same request with the same key. The provider returns its first result, or runs the request once, so it can't charge twice. That's safe only while the provider remembers the key. Stripe, for example, can forget a version 1 key after 24 hours, so after that we only look up.
+
+The second is a 500. The money may have moved before the error. Here the same key doesn't help, because Stripe stores the 500 and simply repeats it. So we look up the payment, or wait for the provider's event.
 
 While an operation is unknown, we never try the second provider. It doesn't know about the first one, and both could take the money.
 
@@ -206,7 +211,8 @@ While an operation is unknown, we never try the second provider. It doesn't know
 |---|---|---|
 | Couldn't connect | Nothing was sent | Retry, or use the other provider |
 | Clear decline | No money moved | New operation with a new key, if the decline allows it |
-| Timeout or `5xx` | Nothing for certain | `UNKNOWN`: look up, or resend the same key within 24 hours |
+| No answer (timeout) | Nothing for certain | `UNKNOWN`: look up, or resend the same key within 24 hours |
+| A `5xx` answer | Nothing for certain | `UNKNOWN`: look up, or wait for the event. The same key only repeats the error |
 | Unknown for 24 hours | Nothing for certain | Look up only; open a case for a person |
 
 ### B. Reconciliation (3 min)
@@ -231,7 +237,7 @@ Each difference becomes a record with a type, an owner and an age. Some fix them
 
 **Say:** A guest books a room for 12,000 baht. We save the payment and operation one as pending, and then we authorize. The provider approves and says the reservation is valid for seven days. We save that and return AUTHORIZED. When the hotel confirms the room, the booking service asks us to capture. We save operation two as pending and call the provider.
 
-Now the failure. The provider takes the money, but its reply is lost. We save UNKNOWN and return "processing". A few seconds later the provider's event arrives. We save the event ID, mark the operation as succeeded, move the payment to CAPTURED, and write balanced ledger entries, all in one transaction. If the event were lost too, the settler would ask the provider and make the same update. Whichever comes second changes nothing. The booking service hears about it through our own event.
+Now the failure. The provider takes the money, but its reply is lost. We save UNKNOWN and return "processing". A few seconds later the provider's event arrives. We save it and answer 200. Right after that, one transaction marks the operation as succeeded, moves the payment to CAPTURED, writes balanced ledger entries, and marks the event as processed. If the event were lost too, the settler would ask the provider and make the same update. Whichever comes second changes nothing. The booking service hears about it through our own event.
 
 **Board:** diagram 2.
 
@@ -262,7 +268,7 @@ Our events go through the outbox, at least once. Provider events come in at leas
 | Repeat | What makes it harmless |
 |---|---|
 | The caller retries | `PRIMARY KEY (caller_id, idem_key)` returns the stored response |
-| We resend to the provider | Same `op_id`, so the provider returns its first result |
+| We resend to the provider | Same `op_id`, so the provider runs it only once |
 | The provider's event comes twice | `PRIMARY KEY (provider, event_id)` |
 | The event and the settler both report success | `UPDATE … WHERE state IN ('PENDING','UNKNOWN')` changes a row only once |
 | The booking service gets our event twice | It keeps the last `version` for each payment |
@@ -325,7 +331,7 @@ The main trade-off is patience. When a provider doesn't answer, one customer may
 
 **Deeper explanation:** You can shorten the wait. Ask A to cancel the payment. If the cancel succeeds, A can never charge it later, and B becomes safe. If A says it was already captured, you're done. If A can't be reached at all, set a limit that fits the product. For a hotel booking, hold the room for 15 minutes and tell the guest. After that, let a person decide.
 
-**Trade-off and limits:** I lose some sales during a long outage, because those customers may give up. The number is small: only payments that were in the air at the start of the outage. At 2,300 open calls that's about two seconds of traffic.
+**Trade-off and limits:** I lose some sales during a long outage, because those customers may give up. The number is small: only payments that were in the air at the start of the outage. At 2,300 open calls, that's about two seconds' worth of payments.
 
 **Likely cross-question:** "What if the business insists on trying B?" Then I'd ask for a written policy: the maximum amount, automatic detection of double captures through the order reference, and an immediate refund. It's a business risk with a known cost, not a technical trick.
 
@@ -333,26 +339,28 @@ The main trade-off is patience. When a provider doesn't answer, one customer may
 
 **If asked:** "The provider's webhook arrives before your own API call has returned. Then it arrives again. What happens?"
 
-**Answer to speak:** Nothing bad, because the event finds a row that already exists. We saved the operation as PENDING before calling the provider, and the event carries our operation ID. So the event can finish the operation even if the direct reply is still on its way. When the reply arrives later, its update finds the operation already succeeded and changes nothing. The second copy of the event is stopped by its event ID, which we store before we answer the provider. If events come in the wrong order, I don't compare timestamps. I check whether the new fact is allowed from the current state, and I keep the furthest state.
+**Answer to speak:** Nothing bad, because the event finds a row that already exists. We saved the operation as PENDING before calling the provider, and the event carries our payment ID and operation ID. So the event can finish the operation even if the direct reply is still on its way. When the reply arrives later, its update finds the operation already succeeded and changes nothing. The second copy of the event is stopped by its event ID, which we store before we answer the provider. If events come in the wrong order, I don't compare timestamps. I check whether the new fact is allowed from the current state, and I keep the furthest state.
 
 **Deeper explanation:**
 
 ```text
 receive(event):
   verify the signature on the raw body, else 400
-  INSERT provider_event(provider, event_id, payload)   -- duplicate key: return 200, stop
+  shard = the shard number inside metadata.payment_id
+  INSERT provider_event(provider, event_id, payment_id, payload)   -- repeat: return 200, stop
   return 200                                           -- fast; the work happens next
-process(event), in one transaction:
+process(event), in one transaction on that shard:
   UPDATE operation SET state = 'SUCCEEDED', provider_ref = :ref
    WHERE op_id = :op AND state IN ('PENDING','UNKNOWN')
   if 1 row changed: update the payment amounts, add ledger entries, add an outbox row
+  UPDATE provider_event SET processed_at = now()       -- also when 0 rows changed
 ```
 
 Stripe's documentation says that order isn't guaranteed, that duplicates happen, and that failed deliveries are retried for up to three days. If we were down for longer, the settler and the daily report still find everything.
 
-**Trade-off and limits:** Answering before processing means that a crash in between leaves saved events that nobody has handled. A small job picks up saved events without a "processed" mark after one minute.
+**Trade-off and limits:** Answering before processing means that a crash in between leaves saved events that nobody has handled. A small job looks for events that still have no `processed_at` after one minute and processes them again. That's safe, because the update changes a row only once.
 
-**Likely cross-question:** "What if the event has no operation ID?" We send our ID to the provider as metadata, so that would be strange. I'd save the event, match it by provider reference, and alert if that fails too. It may be a charge that we didn't start.
+**Likely cross-question:** "What if the event has no payment ID?" We always send it as metadata, so that would be strange. I'd save the event on a shard chosen by its event ID, search all eight shards for the provider's reference, and alert if nothing matches. It may be a charge that we didn't start.
 
 ### Follow-up 3: our ledger and the provider disagree
 
@@ -394,13 +402,13 @@ For a stay that is three months away, don't reserve money at all. Save the card 
 
 **If asked:** "Your main region dies at peak with two thousand payments in progress. What happens to them?"
 
-**Answer to speak:** Some of them were charged, and the new region may not know it yet. The copy is one or two seconds behind. So the order of steps matters. First, we make sure the old region can't write any more. Then we promote the copy, ask each provider for everything from the last 15 minutes, and fill in what's missing. Callers may retry before we finish, and that's safe, because the operation ID is calculated from the caller's key. Even if the new region has never seen the payment, it sends the provider the same key, and the provider returns the first result instead of charging again.
+**Answer to speak:** Some of them were charged, and the new region may not know it yet. The copy is one or two seconds behind. So the order of steps matters. First, we make sure the old region can't write any more. Then we promote the copy, ask each provider for everything from the last 15 minutes, and fill in what's missing. Callers may retry before we finish, and that's safe, because the operation ID is calculated from the caller's key. Even if the new region has never seen the payment, it sends the provider the same key, so the provider can't charge again.
 
 **Deeper explanation:**
 
 1. Fence: raise the writer epoch, so late writes from the old region are refused.
 2. Promote the copy, and open it for new payments.
-3. For each provider, list all operations since "last copied time minus 15 minutes". Compare by `op_id`, which we put in the metadata.
+3. For each provider, list all operations since "last copied time minus 15 minutes". Compare by the payment ID and operation ID in the metadata.
 4. Insert missing payments and operations, then hand everything PENDING to the settler.
 5. Allow refunds for that period only after this comparison, because a refund needs the full history.
 
@@ -436,5 +444,5 @@ Adding shards: new payments use the new layout, and old ones stay where they are
 
 - **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorized browser session. Details and limits are in the [evidence ledger](evidence.md#3-payment-gateway-for-10-million-daily-users).
 - **Already in this playbook:** [the longer payments chapter](../08-round3-payments-and-orchestration.md) and [the gateway walkthrough](../individual-solutions/round3/05-payment-gateway-10m-dau.md). This answer keeps their rules for money states and retry keys. The walkthrough assumes three payment attempts per user per day; this answer assumes one, like the chapter. Say which one you use.
-- **Checked while writing (23 December 2026):** Stripe's pages on [idempotent requests](https://docs.stripe.com/api/idempotent_requests), [low-level errors](https://docs.stripe.com/error-low-level), [webhooks](https://docs.stripe.com/webhooks) and [authorization holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method). They support the 24-hour key rule, treating a `500` as unknown, unordered and repeated events, and the seven-day window. Other providers differ, so check the contract.
+- **Checked while writing (23 December 2026):** Stripe's pages on [idempotent requests](https://docs.stripe.com/api/idempotent_requests), [low-level errors](https://docs.stripe.com/error-low-level), [webhooks](https://docs.stripe.com/webhooks) and [authorization holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method). They support the 24-hour key rule, treating a `500` as unknown, the stored `500` that a repeated key returns, unordered and repeated events, and the seven-day window. The [capture](https://docs.stripe.com/api/payment_intents/capture) and [metadata](https://docs.stripe.com/api/metadata) pages (24 December 2026) show that a request can carry our own IDs. Other providers differ, so check the contract.
 - **My own reasoning:** the calculated IDs, the settler, the recovery order after losing a region, the numbers and the follow-up answers. None of it describes Agoda's real system.

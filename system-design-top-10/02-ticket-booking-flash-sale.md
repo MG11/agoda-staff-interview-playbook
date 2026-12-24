@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,660 words to say, or 13 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 32 minutes for questions, pauses and redirection.
+**Workload check:** about 1,710 words to say, or 13 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 31 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -82,7 +82,7 @@
 
 I'd load-test one database at 2,000 hold attempts a second. A buyer tries about four times, because popular seats are taken while they click. So we can let in 500 people a second. If 60% of them buy, that's 300 orders a second, and the stock is gone in under three minutes. Letting in all five million would take almost three hours, so the page has to change its message within minutes, not at the end of the queue.
 
-**Board:** 5M people in 60 s, 100,000 tickets, 2 per order. Ordinary day: 2M visitors × 10 reads, 100,000 orders of 2 KB.
+**Board:** 5M people in 60 s, 100,000 tickets, 2 per order, a 2 MB page, 4 hold attempts per buyer, 60% of admitted people buy. Ordinary day: 2M visitors × 10 reads, 100,000 orders of 2 KB.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -125,6 +125,8 @@ POST /v1/events/e_9/queue-entries
 
 GET  /v1/events/e_9/cursor                        (CDN, 1-2 s old at most)
 200 {"cursor":0.0083,"state":"SELLING","crowd":5000000}
+GET  /v1/events/e_9/seat-map                      (CDN, 1-2 s old at most)
+200  one small file: 2 bits per seat, 25 KB for 100,000 seats
 
 POST /v1/holds        Pass: <signed, 10 min>      Idempotency-Key: 51ab
 {"event_id":"e_9","seats":["B12","B13"]}
@@ -171,7 +173,7 @@ outbox(id PK, event_id, type, payload, published_at)
 
 The second path is only for people with a pass. The Booking API runs the hold as one short transaction in the event database. To pay, it calls our payment service, which talks to the card provider. We never hold a database lock during that call.
 
-An admission controller connects the two paths. It reads the number of free tickets and the latency of the booking path, and it moves the cursor.
+A sale controller connects the two paths. Every second, it asks the Booking API which seats are free and how fast the booking path is. Then it publishes two small files to the CDN: the seat map and the new cursor.
 
 Timer workers do two jobs: they release holds that ran out of time, and they settle payments that never answered. When an order is confirmed, an outbox row goes to the events topic, and a worker creates one ticket per seat and sends it. A slow email never changes whether the order is confirmed.
 
@@ -195,12 +197,14 @@ The cursor is also a number. If your place is below it, you may enter. The contr
 
 ### B. The hold transaction (3 min)
 
-**Say:** The transaction does three things: check the account's limit, take the seats, and save the hold. I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell.
+**Say:** The transaction does three things: check the account's limit, take the seats, and save the hold. I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell. Releasing or confirming a hold is a transaction of the same kind: the seats, the hold and the account's counter always change together.
 
 **Board:**
 
 ```sql
 BEGIN;
+INSERT INTO account_limit (event_id, account_id, held, sold)
+VALUES (:e, :a, 0, 0) ON CONFLICT DO NOTHING;               -- first time: create the row
 UPDATE account_limit SET held = held + 2                    -- must change 1 row
  WHERE event_id = :e AND account_id = :a AND held + sold + 2 <= 4;
 SELECT seat_id FROM seat                                    -- must return 2 rows
@@ -244,7 +248,7 @@ I would not trust autoscaling here. Most of the crowd arrives within a minute, a
 
 ## 12. Caching, events and repeats [46–50 min | 4 min]
 
-**Say:** The seat map is cached for one or two seconds. It's a hint, and the hold is the truth. When the map is wrong, the buyer sees "just taken" and gets a suggestion. The cursor is cached for the same time.
+**Say:** The sale controller rebuilds the seat map every second, and the CDN keeps it for one or two seconds. It's a hint, and the hold is the truth. When the map is wrong, the buyer sees "just taken" and gets a suggestion. The cursor travels the same way.
 
 Events leave through the outbox, so an order can't be confirmed without its ticket message eventually being sent. Delivery is at least once. If a ticket message keeps failing, it goes to a dead-letter queue with an owner and an alert, because someone has paid for that ticket.
 
@@ -255,7 +259,7 @@ Events leave through the outbox, so an order can't be confirmed without its tick
 | Joining twice or on two devices | The place is computed from the account, so it's the same place |
 | Sending the hold twice | `UNIQUE (event_id, account_id, idem_key)` returns the first hold |
 | Clicking pay twice | `hold_id UNIQUE` allows one order per hold |
-| Sending the charge again | The same attempt key returns the provider's first result |
+| Sending the charge again | The provider runs one attempt key only once |
 | Receiving the event twice | Ticket ID = order + seat; the second insert does nothing |
 
 **Decision:** Each repeat is stopped by a stored key, not by hoping that the client behaves.
@@ -341,13 +345,13 @@ Locking in seat order prevents a deadlock when two groups overlap. `READ COMMITT
 |---|---|
 | Captured | Seats `SOLD`, order `CONFIRMED` |
 | Declined | Hold back to `ACTIVE` if time is left, so the buyer can try another card; otherwise release |
-| Not found | Not proof: the request may still be on its way. Try to cancel, then check again |
+| Not found | Not proof: the request may still be on its way. Keep the seats and check again until the provider's longest processing time has passed |
 | Cancel accepted | Release the seats |
 | Still processing | Keep the seats, wait for the provider's webhook, alert after 15 minutes |
 
 The cost is small. If 0.2% of 50,000 orders are unknown, that's 100 orders, or about 200 of 100,000 tickets, held a little longer.
 
-**Trade-off and limits:** This needs a provider that supports cancelling and looking up by our reference. If it doesn't, I'd resend with the same idempotency key to get the first result, and accept a longer wait before releasing.
+**Trade-off and limits:** This needs a provider that supports cancelling and looking up by our reference. If it doesn't, and we got no answer at all, I'd resend with the same idempotency key. The provider then returns its first result, or runs the charge once. After a `5xx` that doesn't help, because the provider may only repeat the stored error. Then I'd wait for its webhook and keep the seats longer.
 
 **Likely cross-question:** "What if a captured payment has no seats anyway?" The rules should prevent it, but I'd still check. A job compares captured payments with confirmed orders every few minutes. Any difference is refunded automatically and raises an alert, because it means there's a bug.
 

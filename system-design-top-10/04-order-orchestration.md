@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,680 words to say, or 13 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 14 minutes. That leaves about 33 minutes for questions, pauses and redirection.
+**Workload check:** about 1,760 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 31 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -52,7 +52,7 @@
 **Board:**
 
 1. Accept an order once, even if the customer clicks twice.
-2. Reserve, authorize, confirm with the supplier, collect the money, notify.
+2. Reserve the room, authorize the card, confirm with the supplier, mark the room as sold, collect the money, notify.
 3. Show true progress at any time, including "processing" and "action needed".
 4. When a step fails, either undo the earlier steps or finish the order. Never stop halfway.
 5. Let the customer cancel, and let support staff see and repair a stuck order.
@@ -68,7 +68,7 @@
 | Property | Target (assumed) |
 |---|---|
 | Finish | 99% of orders end within 1 minute; 99.9% within 15 minutes |
-| Stuck orders | Every order older than 15 minutes has an owner; none older than 24 hours |
+| Stuck orders | After 15 minutes of waiting for **us**, an order has an owner; none waits for us longer than 24 hours. Waiting for the customer has its own deadline |
 | Duplicates | 0 second bookings or charges caused by retries |
 | Accepting orders | 99.95% available |
 | Restart | Work continues within 1 minute after a server dies |
@@ -82,12 +82,12 @@
 
 The more interesting number is how many orders are open at once. If an average order takes 60 seconds, that's about 70,000 open orders at peak, each with a deadline to watch. And if one order in a thousand gets stuck, that's 10,000 a day. So repair must be automatic, and people should see only the difficult ones.
 
-**Board:** 10M orders a day, 10× peak, 6 steps per order, 10 status reads per order, 8 KB stored per order.
+**Board:** 10M orders a day, 10× peak. Per order: 6 steps with 3 rows each, 10 status reads, 60 s from start to end, 8 KB stored. 4 KB per request in, 2 KB per status answer out.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
 | Orders (writes) | 10M ÷ 86,400 | 116/s; peak 1,160/s | Small |
-| Status reads | 100M ÷ 86,400 | 1,157/s; peak 11,570/s | Read replicas |
+| Status reads | 100M ÷ 86,400 | 1,157/s; peak 11,570/s, or 1,450/s per shard | The primary answers, so a new order is never "not found" |
 | Steps | 1,160 × 6 | 6,960/s | Short transactions |
 | Rows written | 6,960 × 3 | 20,900/s | 8 shards, about 2,600/s each |
 | Open orders | 1,160/s × 60 s | 69,600 | Deadlines kept in the database |
@@ -99,7 +99,7 @@ The more interesting number is how many orders are open at once. If an average o
 
 ## 5. Core entities [13–16 min | 3 min]
 
-**Say:** An order has items, for example a room and an airport transfer. A step is one action for one item: reserve, authorize, confirm, capture, notify. A step has its own state, a deadline and the key we send to the other service. The order also stores the version of the plan it started with. That matters later, when we change the plan while orders are still open.
+**Say:** An order has items, for example a room and an airport transfer. A step is one action for one item: reserve, authorize, confirm, mark as sold, capture, notify. A step has its own state, a deadline and the key we send to the other service. The order also stores the version of the plan it started with. That matters later, when we change the plan while orders are still open.
 
 **Board:**
 
@@ -143,7 +143,7 @@ POST /v1/orders/ord_5/cancellations   Idempotency-Key: c_1
 
 ## 7. Database [20–24 min | 4 min]
 
-**Say:** PostgreSQL again, because one local transaction must do three things: save the result, move the order forward, and store the next command. If those three were separate, a crash between them would lose the order's place. I partition by order ID, so everything about one order is on one shard. The deadline has an index, because finding late steps must be cheap.
+**Say:** PostgreSQL again, because one local transaction must do three things: save the result, move the order forward, and store the next command. If those three were separate, a crash between them would lose the order's place. I partition by order ID, so everything about one order is on one shard. The shard number is part of the order ID, and it's calculated from the customer and the key. So a second click lands on the same shard, where the unique rule catches it. The deadline has an index, because finding late steps must be cheap.
 
 **Board:**
 
@@ -191,12 +191,12 @@ The difficult case is silence. When the deadline passes, the step becomes UNKNOW
 
 ```sql
 -- apply a result, in one transaction
-INSERT INTO inbox(message_id) ...;                     -- duplicate: stop
+INSERT INTO inbox ... ON CONFLICT DO NOTHING;          -- 0 rows: a repeat, stop
 UPDATE step SET state = 'SUCCEEDED', external_ref = :ref
  WHERE order_id = :o AND step = 'CONFIRM' AND item_no = 1 AND attempt = 1
-   AND state IN ('PENDING','SENT','UNKNOWN');          -- 0 rows: too late or a repeat, stop
-INSERT INTO step (... 'CAPTURE' ...);                  -- the next step
-INSERT INTO outbox (... CapturePayment ...);           -- and its command
+   AND state IN ('PENDING','SENT','UNKNOWN');          -- 0 rows: already undone, so cancel it
+INSERT INTO step (... 'SELL_ROOM' ...);                -- the next step
+INSERT INTO outbox (... MarkRoomSold ...);             -- and its command
 ```
 
 ### B. The pivot: undo before it, finish after it (3 min)
@@ -212,16 +212,17 @@ If something fails before the pivot, we go backwards. We void the authorization 
 | 1. Reserve the room, hold for 30 min | 5 s | End; nothing to undo | Send the same key again |
 | 2. Authorize the card | 60 s; 15 min if the bank asks the guest | Release the room | Payment settles it and tells us |
 | 3. **Confirm with the supplier (pivot)** | 30 s, then look up for 10 min | Void, release | Look up by our reference |
-| 4. Collect the money | Before the authorization ends | Retry, authorize again, or ask for a new card | Payment settles it and tells us |
-| 5. Notify | 5 min | Retry; never blocks the order | Retry |
+| 4. Mark the room as sold | 5 s, well before the hold ends | Can't happen while the hold is alive; if it does, a person looks | Send the same key again |
+| 5. Collect the money | Before the authorization ends | Retry, authorize again, or ask for a new card | Payment settles it and tells us |
+| 6. Notify | 5 min | Retry; never blocks the order | Retry |
 
 **Decision:** The room hold of 30 minutes must be longer than steps 2 and 3 in the worst case, which is about 26 minutes. Every deadline must fit inside the one around it.
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** One order. The API saves it and returns "processing". We reserve the room for thirty minutes, authorize 12,000 baht, and ask the supplier to confirm, using our own reference. The supplier answers with its number, V-8841. That's the pivot. We save it, collect the money, and mark the order as confirmed.
+**Say:** One order. The API saves it and returns "processing". We reserve the room for thirty minutes, authorize 12,000 baht, and ask the supplier to confirm, using our own reference. The supplier answers with its number, V-8841. That's the pivot. We save it and mark the room as sold, because otherwise our 30-minute hold would run out and free a room that belongs to a guest. Then we collect the money and mark the order as confirmed.
 
-Now the failure. The supplier doesn't answer for thirty seconds. Maybe it never got the request. Maybe it booked the room and the reply was lost. We mark the step as unknown and look up our reference. If the booking exists, we simply continue. If it's not there, that's still not proof, because our request may be waiting in the supplier's queue. So we cancel that reference first. Once the supplier accepts the cancellation, the booking can't appear later. Only then do we void the card and release the room.
+Now the failure. The supplier doesn't answer for thirty seconds. Maybe it never got the request. Maybe it booked the room and the reply was lost. We mark the step as unknown and look up our reference. If the booking exists, we simply continue. If it's not there, that's still not proof, because our request may be waiting in the supplier's queue. So we cancel that reference first. Once the supplier accepts the cancellation, the booking can't appear later. Only then do we void the card and release the room. If a supplier can't cancel a booking it hasn't seen, we keep looking until its longest processing time has passed.
 
 **Board:** diagram 2.
 
@@ -254,7 +255,7 @@ Order of messages matters only within one order, so results use the order ID as 
 | The customer clicks twice | `UNIQUE (customer_id, idem_key)` returns the first order |
 | A command is sent twice | The service returns its first result for that key |
 | A result arrives twice | `inbox` has the message ID already |
-| A late result after a timeout | The step isn't waiting any more, so zero rows change; if money moved, we undo it |
+| A late result | Accepted while the step is `UNKNOWN`. If we've already undone the step, zero rows change, and a cancel or refund step follows |
 | Two workers take the same step | The conditional update lets one of them win |
 
 **Decision:** Same key for the same attempt. A new attempt, after a clear failure, gets a new key.
@@ -288,7 +289,6 @@ For signals, the best one is the age of the oldest open order in each state. Ave
 | Orders, steps, outbox | Synchronous standby in a second zone | 0 for a zone loss | 1–2 min per shard |
 | Messages in the broker | 3 copies | 0 for a zone loss | None |
 | The same data, region lost | Asynchronous copy in a second region | Seconds | 15–30 min |
-| Status pages | Read replicas | May lag 1–2 s | Rebuilt |
 
 **Decision:** After a region loss, treat every open step of the last minutes as unknown, and ask the owners before doing anything.
 
@@ -321,7 +321,7 @@ The main trade-off is that the coordinator is one more important system. If this
 | 9 Jan 10:00 | Confirmed, capture refused | `ACTION_NEEDED`, message to the guest |
 | 10 Jan 10:00 | No new card | Reminder |
 | 12 Jan 12:00 | Our deadline | Cancel at the supplier with the same reference |
-| 12 Jan 12:01 | Supplier confirms the cancellation | Release the room, `CANCELLED`, message to the guest |
+| 12 Jan 12:01 | Supplier confirms the cancellation | Put the room back on sale, `CANCELLED`, message to the guest |
 | 12 Jan 18:00 | The hotel's limit | Six hours of safety left |
 
 The six hours are there because the supplier may be slow, or down, exactly when we need to cancel.
@@ -360,13 +360,13 @@ One authorization covers the whole order. For separate items, capture only the c
 
 ```text
 cancel request:  UPDATE orders SET status = 'CANCELLING', version = version + 1
-                  WHERE order_id = :o AND status IN ('PROCESSING','ACTION_NEEDED')
+                  WHERE order_id = :o AND status IN ('PROCESSING','ACTION_NEEDED','CONFIRMED')
 supplier result: saved on the step as usual; then look at the order status:
-                   PROCESSING  -> create the CAPTURE step
+                   PROCESSING  -> create the next step
                    CANCELLING  -> create the CANCEL_SUPPLIER step instead
 ```
 
-Whichever transaction commits first, the second one sees its result. There's no moment in which both "capture" and "cancel" are started.
+Whichever transaction commits first, the second one sees its result. There's no moment in which both "continue" and "cancel" are started. A confirmed order has no open step, so its cancellation starts at once.
 
 **Trade-off and limits:** The customer may wait up to ten minutes for a final answer if the supplier is slow. If the rate has free cancellation, we can promise "you won't be charged" immediately, because we know that every outcome is free.
 

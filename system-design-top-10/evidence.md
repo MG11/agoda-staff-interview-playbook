@@ -2,7 +2,7 @@
 
 This page answers three questions: who reported each prompt, when, and what the report does **not** say. The [priority list](README.md) is a study order. This page is the history, and the two are kept apart on purpose.
 
-All pages below were read on 23 December 2026 in an authorized browser session. They are anonymous candidate reports or third-party guides. None of them is official Agoda information. This page summarizes them and copies no solution text.
+Unless a line says otherwise, the pages below were read on 23 December 2026 in an authorized browser session. Two LeetCode reports, 6859065 and 1633238, were read in this playbook's [audit of 29 November 2026](../14-browser-source-audit.md). All of them are anonymous candidate reports or third-party guides. None of them is official Agoda information. This page summarizes them and copies no solution text.
 
 ## Evidence grades
 
@@ -49,7 +49,7 @@ All pages below were read on 23 December 2026 in an authorized browser session. 
 
 ### 5. Hotel reservation and inventory search
 
-**Grade B.** [LeetCode 6859065](https://leetcode.com/discuss/interview-experience/6859065): Senior, Bangkok relocation, published 19 June 2025. A **platform** round on hotel inventory lookup that combines internal data with outside providers. That candidate's Round 3 was culture fit.
+**Grade B.** [LeetCode 6859065](https://leetcode.com/discuss/interview-experience/6859065), read on 29 November 2026: Senior, Bangkok relocation, published 19 June 2025. A **platform** round on hotel inventory lookup that combines internal data with outside providers. That candidate's Round 3 was culture fit.
 
 **Grade C.** TechPrep shows a "Hotel Reservation" card marked mid-level, and claims three or more reports for hotel reservation or inventory search. No first-hand Round 3 report was found.
 
@@ -81,6 +81,7 @@ All pages below were read on 23 December 2026 in an authorized browser session. 
 
 | Published or site date | Interview date | Source | Level and place | Round | What was asked | Used in |
 |---|---|---|---|---|---|---|
+| Late Nov 2026 (site) | Unknown | [Hello Interview, promotion system](https://www.hellointerview.com/community/questions/promotion-system-amazon/cmcgmmxxv01c0ad08pao9pe9d?company=Agoda) | Senior | Not stated | Review a booking design and add a promotion service | Not in the ten |
 | 17 Oct 2026 | 8 Oct 2026 | LeetCode 8576144 | IC5 Backend Lead, place not stated | Round 3 | Flight search, 20–200 suppliers | 1 |
 | 28 Aug 2026 | May 2026, from the title | LeetCode 8487700 | Staff, Bangkok | Round 3 | Payment gateway, 10M daily users | 3 |
 | Mid-Aug 2026 (site) | Unknown | Hello Interview, flight pricing | Staff | Not stated | Pricing APIs for outside vendors | 7, extension |
@@ -95,12 +96,11 @@ All pages below were read on 23 December 2026 in an authorized browser session. 
 | Mid-Feb 2026 (site) | Unknown | [Hello Interview, product data aggregator](https://www.hellointerview.com/community/questions/product-data-aggregator/cmliwsods0fe408admlsfvphw?company=Agoda) | Senior | Not stated | Fetch a product from 100+ vendors, one-hour expiry | Not in the ten |
 | 29 Dec 2025 | "Last week", in a comment | [Blind moppf2uq](https://www.teamblind.com/post/agoda-staff-engineer-platform-and-system-design-moppf2uq) | Staff | Unclear | Design, testing and five minutes of code review; no product named | Context |
 | Late Nov 2025 (site) | Unknown | Hello Interview, payment batch page | Staff | Not stated | Payment gateway, 10M daily users | 3 |
-| Late Nov 2025 (site) | Unknown | [Hello Interview, promotion system](https://www.hellointerview.com/community/questions/promotion-system-amazon/cmcgmmxxv01c0ad08pao9pe9d?company=Agoda) | Senior | Not stated | Review a booking design and add a promotion service | Not in the ten |
 | 8 Oct 2025 | Unknown | [Reddit 1o157jc](https://www.reddit.com/r/developersIndia/comments/1o157jc/interview_experience_backend_staffsse_agoda/) | Staff/SSE, Bangkok | Round 3 | Compare supplied designs; design an undisclosed product | Supporting exercise |
 | 15 Aug 2025 | Jul–Aug 2025 | LeetCode 7082771 | Staff, Bangkok | Architecture | Concert booking as a flash sale | 2 |
 | 23 Jun 2025 | None given | [Blind u5a6i7zj](https://www.teamblind.com/post/agoda-staff-full-stack-bangkok-u5a6i7zj) | Staff full-stack, Bangkok | Asks for advice | No prompt; "hotel booking system" is the poster's own guess | Context |
 | 19 Jun 2025 | Unknown | LeetCode 6859065 | Senior, Bangkok relocation | Platform | Hotel inventory lookup | 5 |
-| 18 Jul 2024 | None given | [Blind l3x4fwwa](https://www.teamblind.com/post/agoda-design-and-architecture-round-l3x4fwwa) | Not clear | Design and architecture | A reply says real team scenarios, not standard prompts; none named | Context |
+| 18 Jul 2024 | None given | [Blind l3x4fwwa](https://www.teamblind.com/post/agoda-design-and-architecture-round-l3x4fwwa) | Senior, stated in the reply | Design and architecture | The reply says real team scenarios, not standard prompts; none named | Context |
 | Post 12 Feb 2024, answer 22 Mar 2024 | Unknown | Reddit 1aooqat | Frontend/full-stack, Bangkok | Third round | URL shortener, 30 days from last use | 10 |
 | 18 Dec 2021 | Dec 2021 | [LeetCode 1633238](https://leetcode.com/discuss/interview-experience/1633238/) | Software Engineer, Bangkok | Round 3; a later manager round | Key-value store; movie seats in the later round | Not in the ten |
 
@@ -117,7 +117,7 @@ Nothing found was dropped silently. Each prompt below has a reason and a place t
 | WhatsApp or chat | TechPrep, C; the same secondary loop puts it in Round 4 | Few claims, not tied to Round 3 | No answer in this playbook yet |
 | YouTube | TechPrep, C | One or two claims, no original | No answer in this playbook yet |
 | Hotel review scraping with an ML summary | TechPrep, C | A targeted search found no original | Collection and parsing overlap with question 9 |
-| Promotion or coupon system | Hello Interview, B, Senior; a Glassdoor snippet | The Hello Interview note is a review of an existing booking design, not a new system | [Coupon design](../08-round3-payments-and-orchestration.md#part-e--coupon-system); question 7 covers the rules |
+| Promotion or coupon system | Hello Interview, B, Senior, late November 2026, the newest entry found; a Glassdoor snippet | The Hello Interview note is a review of an existing booking design, not a new system | [Coupon design](../08-round3-payments-and-orchestration.md#part-e--coupon-system); question 7 covers the rules |
 | Product collector for 100+ vendors | Hello Interview, B, Senior | A smaller variant of question 1 | [Product collector](../individual-solutions/round2/10-ecommerce-product-collector.md) |
 | Flight pricing APIs for outside vendors | Hello Interview, B, Staff | Overlaps question 7; the direction differs from question 1 | [Pricing for vendors](../individual-solutions/round2/04-flight-pricing-external-vendors.md) |
 | Daily payment batches at 10,000 a second | The general text of one Hello Interview page | The Agoda entry on that page describes the gateway instead | [Daily batches](../individual-solutions/round3/06-daily-batch-payment-10k-tps.md), as general practice |
