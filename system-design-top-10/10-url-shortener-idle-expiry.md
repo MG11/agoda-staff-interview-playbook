@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,130 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,160 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 26 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -104,7 +104,7 @@ The rule also helps me. If a link lives 45 days on average, there are only 450 m
 
 ## 5. Core entities [13–16 min | 3 min]
 
-**Say:** There's really one entity, the link. Its key is the code. It has the long address, the owner and a state. The important part is three times. `used_at` is the last use that we saved. It can be up to 24 hours older than the real last use. `ends_at` is 31 days after `used_at`. That's the thirty days plus the one day that I may be wrong. From this moment, the link answers "ended". `delete_after` is seven days later. Only then may the database remove the row.
+**Say:** There's really one entity, the link. Its key is the code. It has the long address, the owner and a state. The important part is three times. `used_at` is the last use that we saved. It can be up to 23 hours older than the real last use. `ends_at` is 31 days after `used_at`. That's the thirty days plus the one day that I may be wrong. From this moment, the link answers "ended". `delete_after` is seven days later. Only then may the database remove the row.
 
 **Board:**
 
@@ -115,7 +115,7 @@ The rule also helps me. If a link lives 45 days on average, there are only 450 m
 | Number block | One counter | Each server takes 10,000 numbers at a time |
 | Owner's list | `owner_id, created_at` | For the page "my links" |
 
-`ends_at = used_at + 31 days`. The real last use is less than 24 hours after `used_at`, so 30 full days are always kept.
+`ends_at = used_at + 31 days`. The real last use is at most 23 hours and one minute after `used_at`, so 30 full days are always kept.
 
 **Decision:** Two dates: one for the visitor, and a later one for the database.
 
@@ -172,7 +172,7 @@ request       key: owner_id + Idempotency-Key  -> code      (kept for one day)
 
 **Say:** I'll draw two paths that meet in the database. From the left comes the visitor. The CDN is near her. If somebody clicked the same link in the last minute, the CDN answers, and we don't even notice. Otherwise, the redirect service looks into its memory and into the link cache. If the link isn't there, it reads the database. The cache keeps a link for two days after a click.
 
-Then comes the small extra step. If `used_at` is older than 24 hours, the service saves the new time. This happens once a day per link, so only one visitor waits about five milliseconds longer. If the database doesn't answer within 50 milliseconds, she goes on anyway, and the time goes into a small queue called "late marks". A worker saves it when the database is back.
+Then comes the small extra step. If `used_at` is older than 23 hours, the service saves the new time. This happens once a day per link, so only one visitor waits about five milliseconds longer. If the database doesn't answer within 50 milliseconds, she goes on anyway, and the time goes into a small queue called "late marks". A worker saves it when the database is back.
 
 From the right comes the creator. The link API checks the address against a list of dangerous sites. It takes the next number from its own block, turns it into a code, and saves the row. The block has 10,000 numbers, so the API asks the counter only once every few seconds, even at peak.
 
@@ -200,11 +200,11 @@ And I get a present. I can turn a code back into its number. If the number is fa
 
 ### B. Thirty days without a write per click (3 min)
 
-**Say:** The rule is: if the saved time is older than 24 hours, save the new time. Otherwise, do nothing. Let me check the promise. The last saved time is S. If somebody had clicked after S plus 24 hours, we'd have saved again. So the real last use is less than one day after S. The link ends at S plus 31 days. So at least thirty full days have passed since the real last use.
+**Say:** The rule is: if the saved time is older than 23 hours, save the new time. Otherwise, do nothing. Let me check the promise. The last saved time is S. A click after S plus 23 hours is saved again, except that the CDN can hide clicks from us for one more minute. So the real last use is at most 23 hours and one minute after S. The link ends at S plus 31 days. So at least thirty full days have passed since the real last use, with almost an hour to spare. With 24 hours, that one hidden minute would break the promise.
 
 The write has a condition: only if the link hasn't ended. So a click and the end can't both win. The row decides.
 
-Why 24 hours after the last mark, and not "once per calendar day"? With calendar days, all popular links would write in the first minutes after midnight. With 24 hours, each link has its own clock, and the writes are spread over the day.
+Why do I count from the last mark, and not by calendar day? With calendar days, all popular links would write in the first minutes after midnight. This way, each link has its own clock, and the writes are spread over the day.
 
 **Board:**
 
@@ -213,7 +213,7 @@ click on code c at time t
   row = memory, cache or database
   if row.state != ACTIVE or t >= row.ends_at:        read the database once, to be sure;
                                                      still ended or blocked: answer 410
-  if t - row.used_at > 24 h:
+  if t - row.used_at > 23 h:
       update row: used_at = t, ends_at = t + 31 days, delete_after = t + 38 days
          only if  state = ACTIVE  and  ends_at > t  and  used_at < t
       condition false: look at the returned row -> somebody else saved a newer time: fine
@@ -226,7 +226,7 @@ click on code c at time t
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** A user creates a link. The API checks the address, takes the next number and saves the row, with an end date in 31 days. A day later, a visitor clicks. The link isn't in the cache, so we read the row. The last mark is 26 hours old, so we save the new time and move the end. She gets a 302. All other clicks in the next 24 hours come from the cache and write nothing.
+**Say:** A user creates a link. The API checks the address, takes the next number and saves the row, with an end date in 31 days. A day later, a visitor clicks. The link isn't in the cache, so we read the row. The last mark is 26 hours old, so we save the new time and move the end. She gets a 302. All other clicks in the next 23 hours come from the cache and write nothing.
 
 Now the failure. The next day, the first click arrives at ten o'clock, and the database doesn't answer. The link is still in the cache, so the visitor goes through. But the time isn't saved. If nobody clicks again, this link would end some hours too early. So the time goes into the late marks. At 10:20, the database is back, and the worker saves the use with its real time, ten o'clock. Its condition is: "had the link already ended at ten o'clock?" No, so the click counts.
 
@@ -308,7 +308,7 @@ I'd watch five signals. The time of a redirect at our servers. The share of clic
 
 ## 15. Recap and questions [57–60 min | 3 min]
 
-**Say (1 minute):** A click is one lookup in memory, and the answer is a 302. The database has one row per code. "Last used" is saved at most once in 24 hours, and the link ends 31 days after that. So it's never too early, and I write seventeen times less.
+**Say (1 minute):** A click is one lookup in memory, and the answer is a 302. The database has one row per code. "Last used" is saved at most once in 23 hours, and the link ends 31 days after that. So it's never too early, and I write seventeen times less.
 
 My three main decisions are counted numbers instead of random codes, 302 instead of 301, and two dates: one for the visitor, one for the deletion. The bottleneck would be a write per click. I don't have one.
 
@@ -459,5 +459,5 @@ One detail: a database whose rule is "the last writer wins" compares the time of
 - **Prompt evidence:** the Reddit thread linked at the top was read on 23 December 2026. The post and the answer have different dates, and neither is the date of the interview. See the [evidence ledger](evidence.md#10-url-shortener-with-idle-expiry).
 - **Already in this playbook:** nothing. This question is new here.
 - **Books:** Alex Xu, *System Design Interview*, Volume 1, chapter 8, designs a URL shortener with seven characters from 62, compares counting with hashing, and explains 301 against 302 by traffic and by click statistics. The Grokking course has a chapter on the same service. Neither one has the rule "30 days from the last use", and it changes several of the usual answers.
-- **Checked while writing (25 December 2026):** [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-15.4), which lets caches keep a 301 without extra headers, but not a 302, and which explains 410 against 404; [DynamoDB's page on automatic deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html): usually within a few days, without cost for writes, and a row can still be changed until then; and its [`UpdateItem`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateItem.html), which can return the row when a condition fails. I also ran a small test of the reversible mix with 200,000 numbers: no two codes were the same, and the first 20,000 codes turned back into their numbers.
-- **My own reasoning:** the 24-hour mark with 31 days, the two end dates, counted codes because rows are deleted, late marks, the switch that stops all endings, the numbers and the follow-up answers. None of it describes Agoda's real system.
+- **Checked while writing (25 December 2026):** [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-15.4), which lets caches keep a 301 without extra headers, but not a 302, and which explains 410 against 404; [DynamoDB's page on automatic deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html): usually within a few days, without cost for writes, and a row can still be changed until then; and its [`UpdateItem`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateItem.html), which can return the row when a condition fails. I also simulated 200,000 links with clicks at the worst moments: with a mark after 24 hours, some links ended up to a minute too early; with 23 hours, none did. And I ran a small test of the reversible mix with 200,000 numbers: no two codes were the same, and the first 20,000 codes turned back into their numbers.
+- **My own reasoning:** the 23-hour mark with 31 days, the two end dates, counted codes because rows are deleted, late marks, the switch that stops all endings, the numbers and the follow-up answers. None of it describes Agoda's real system.

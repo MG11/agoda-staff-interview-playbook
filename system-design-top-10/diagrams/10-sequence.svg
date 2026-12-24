@@ -30,7 +30,7 @@
 <rect id="w" x="1255.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
 <text x="1370.0" y="118" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Link worker</text>
 <text x="1370.0" y="137" text-anchor="middle" font-size="13.5" fill="#46535F">+ late marks</text>
-<rect x="20" y="637" width="546.2" height="21" fill="#FFF9F5"/><text x="26" y="653" font-size="15.5" font-weight="bold" fill="#9C3A31">FAILURE: the first click after 24 hours, and the database doesn’t answer</text>
+<rect x="20" y="637" width="546.2" height="21" fill="#FFF9F5"/><text x="26" y="653" font-size="15.5" font-weight="bold" fill="#9C3A31">FAILURE: the first click after 23 hours, and the database doesn’t answer</text>
 <rect x="20" y="869" width="336.3" height="21" fill="#FFF9F5"/><text x="26" y="885" font-size="15.5" font-weight="bold" fill="#9C3A31">IDLE: no click for 31 days after the last mark</text>
 <rect x="201.4" y="176.0" width="105.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M130.0 200H378.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
@@ -64,7 +64,7 @@
 <path d="M874.0 554H626.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
 <text x="750.0" y="547.0" text-anchor="middle" font-size="14.5" fill="#17222E">10. 302 to the long address</text>
 <rect x="777.2" y="569" width="193.5" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
-<text x="874.0" y="587" text-anchor="middle" font-size="14" fill="#17222E">More clicks in the next 24 h:</text>
+<text x="874.0" y="587" text-anchor="middle" font-size="14" fill="#17222E">More clicks in the next 23 h:</text>
 <text x="874.0" y="604" text-anchor="middle" font-size="14" fill="#17222E">from the cache, no write</text>
 <rect x="720.8" y="665.0" width="58.4" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M626.0 689H874.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
