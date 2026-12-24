@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1077" viewBox="0 0 1500 1077" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
+<title id="t">One price fall, one alert, and a price that can’t be true</title>
+<desc id="d">Solid line: call. Gray line: response. Dashed line: asynchronous message. Prices in US dollars. Maya wants product 77 for 480 or less.</desc>
+<defs>
+<marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
+<marker id="r" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#7B8794"/></marker>
+</defs>
+<rect width="1500" height="1077" fill="#FFFFFF"/>
+<text x="30" y="38" font-size="25" font-weight="bold" fill="#17222E">One price fall, one alert, and a price that can’t be true</text>
+<text x="30" y="64" font-size="15.5" fill="#46535F">Solid line: call. Gray line: response. Dashed line: asynchronous message. Prices in US dollars. Maya wants product 77 for 480 or less.</text>
+<rect x="14" y="542" width="1472" height="467" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
+<path d="M130.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="c" x="15.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="130.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Collector</text>
+<path d="M378.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="s" x="263.0" y="92" width="230.0" height="58" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
+<text x="378.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Shops A and B</text>
+<path d="M626.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="w" x="511.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="626.0" y="118" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Price worker</text>
+<text x="626.0" y="137" text-anchor="middle" font-size="13.5" fill="#46535F">+ price database</text>
+<path d="M874.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="a" x="759.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="874.0" y="118" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Alert checker</text>
+<text x="874.0" y="137" text-anchor="middle" font-size="13.5" fill="#46535F">+ alert database</text>
+<path d="M1122.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="m" x="1007.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
+<text x="1122.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Sender</text>
+<path d="M1370.0 150V1021" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect id="u" x="1255.0" y="92" width="230.0" height="58" rx="8" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
+<text x="1370.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Maya</text>
+<rect x="20" y="546" width="641.4" height="21" fill="#FFF9F5"/><text x="26" y="562" font-size="15.5" font-weight="bold" fill="#9C3A31">FAILURE: shop B has a new page. Our parser takes the monthly rate, 20, for the price</text>
+<rect x="187.7" y="176.0" width="132.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 200H378.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="254.0" y="193.0" text-anchor="middle" font-size="14.5" fill="#17222E">1. shop A, listing 5?</text>
+<rect x="156.7" y="211.0" width="194.6" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 235H130.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<text x="254.0" y="228.0" text-anchor="middle" font-size="14.5" fill="#17222E">2. 479, in stock, free shipping</text>
+<rect x="306.9" y="246.0" width="142.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 270H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="378.0" y="263.0" text-anchor="middle" font-size="14.5" fill="#17222E">3. seen: 479 at 10:00</text>
+<rect x="667.0" y="287.0" width="168.0" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 316h34v24h-32" fill="none" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="670.0" y="309.0" font-size="14.5" fill="#17222E">4. product 77? plausible?</text>
+<text x="670.0" y="326.0" font-size="14.5" fill="#17222E">New: it was 529</text>
+<rect x="673.2" y="355.0" width="153.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 379H874.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="750.0" y="372.0" text-anchor="middle" font-size="14.5" fill="#17222E">5. best price of 77: 479</text>
+<rect x="915.0" y="396.0" width="198.6" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M874.0 425h34v24h-32" fill="none" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="918.0" y="418.0" font-size="14.5" fill="#17222E">6. target 479 or more, armed?</text>
+<text x="918.0" y="435.0" font-size="14.5" fill="#17222E">Fired, plus one message</text>
+<rect x="939.4" y="464.0" width="117.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M874.0 488H1122.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="998.0" y="481.0" text-anchor="middle" font-size="14.5" fill="#17222E">7. alert 901, fall 1</text>
+<rect x="1142.2" y="499.0" width="207.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1122.0 523H1370.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="1246.0" y="516.0" text-anchor="middle" font-size="14.5" fill="#17222E">8. 479 at shop A, seen at 10:00</text>
+<rect x="187.7" y="574.0" width="132.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 598H378.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="254.0" y="591.0" text-anchor="middle" font-size="14.5" fill="#17222E">9. shop B, listing 6?</text>
+<rect x="159.1" y="609.0" width="189.8" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M378.0 633H130.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<text x="254.0" y="626.0" text-anchor="middle" font-size="14.5" fill="#17222E">10. a page with a new layout</text>
+<rect x="306.9" y="644.0" width="142.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 668H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="378.0" y="661.0" text-anchor="middle" font-size="14.5" fill="#17222E">11. seen: 20 at 10:05</text>
+<rect x="527.7" y="683" width="196.6" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
+<text x="626.0" y="701" text-anchor="middle" font-size="14" fill="#17222E">96% less: don’t believe it.</text>
+<text x="626.0" y="718" text-anchor="middle" font-size="14" fill="#17222E">Hold it, no alert, check again</text>
+<rect x="297.6" y="739.0" width="160.7" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 763H130.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="378.0" y="756.0" text-anchor="middle" font-size="14.5" fill="#17222E">12. check listing 6 again</text>
+<rect x="210.2" y="774.0" width="335.7" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M130.0 798H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="378.0" y="791.0" text-anchor="middle" font-size="14.5" fill="#17222E">13. seen: 20. And 300 other items of shop B fell too</text>
+<rect x="534.7" y="813" width="182.6" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
+<text x="626.0" y="831" text-anchor="middle" font-size="14" fill="#17222E">Stop shop B. Show its last</text>
+<text x="626.0" y="848" text-anchor="middle" font-size="14" fill="#17222E">good price with its age</text>
+<rect x="667.0" y="875.0" width="189.8" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 904h34v24h-32" fill="none" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<text x="670.0" y="897.0" font-size="14.5" fill="#17222E">14. parser repaired: read the</text>
+<text x="670.0" y="914.0" font-size="14.5" fill="#17222E">saved pages again</text>
+<rect x="535.8" y="947" width="180.3" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
+<text x="626.0" y="965" text-anchor="middle" font-size="14" fill="#17222E">Shop B: 519. Not the best</text>
+<text x="626.0" y="982" text-anchor="middle" font-size="14" fill="#17222E">price, so nothing is sent</text>
+<g font-size="14" fill="#46535F"><path d="M30 1052h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="1057">synchronous call</text><path d="M218 1052h42" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/><text x="270" y="1057">response</text><path d="M356 1052h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="408" y="1057">asynchronous message</text></g>
+</svg>
