@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,760 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 31 minutes for questions, pauses and redirection.
+**Workload check:** about 1,860 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 30 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -52,8 +52,8 @@
 **Board:**
 
 1. Accept an order once, even if the customer clicks twice.
-2. Reserve the room, authorize the card, confirm with the supplier, mark the room as sold, collect the money, notify.
-3. Show true progress at any time, including "processing" and "action needed".
+2. Run five steps: reserve the room, authorize the card, confirm with the supplier, mark the room as sold, collect the money.
+3. Show true progress at any time, including "processing" and "action needed", and send a message when something changes.
 4. When a step fails, either undo the earlier steps or finish the order. Never stop halfway.
 5. Let the customer cancel, and let support staff see and repair a stuck order.
 
@@ -78,18 +78,18 @@
 
 ## 4. Capacity [08–13 min | 5 min]
 
-**Say:** I'll assume ten million orders a day, or 116 a second, with a tenfold peak of 1,160. Each order has six steps, so about 7,000 steps a second. Each step writes three rows: the step, the order and the outgoing message. That gives about 21,000 row writes a second, which eight database shards can take.
+**Say:** I'll assume ten million orders a day, or 116 a second, with a tenfold peak of 1,160. Each order has five steps, so about 5,800 steps a second. A step costs six row writes: the step is created and later updated, its command is saved and later marked as sent, the result's message ID is saved, and the order changes. That gives about 39,000 row writes a second. I'd spread them over sixteen database shards.
 
 The more interesting number is how many orders are open at once. If an average order takes 60 seconds, that's about 70,000 open orders at peak, each with a deadline to watch. And if one order in a thousand gets stuck, that's 10,000 a day. So repair must be automatic, and people should see only the difficult ones.
 
-**Board:** 10M orders a day, 10× peak. Per order: 6 steps with 3 rows each, 10 status reads, 60 s from start to end, 8 KB stored. 4 KB per request in, 2 KB per status answer out.
+**Board:** 10M orders a day, 10× peak. Per order: 5 steps with 6 row writes each, 4 more for the order itself and its final event, 10 status reads, 60 s from start to end, 8 KB stored. 4 KB per request in, 2 KB per status answer out.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
 | Orders (writes) | 10M ÷ 86,400 | 116/s; peak 1,160/s | Small |
-| Status reads | 100M ÷ 86,400 | 1,157/s; peak 11,570/s, or 1,450/s per shard | The primary answers, so a new order is never "not found" |
-| Steps | 1,160 × 6 | 6,960/s | Short transactions |
-| Rows written | 6,960 × 3 | 20,900/s | 8 shards, about 2,600/s each |
+| Status reads | 100M ÷ 86,400 | 1,157/s; peak 11,570/s, or 723/s per shard | The primary answers, so a new order is never "not found" |
+| Steps | 1,160 × 5 | 5,800/s | Short transactions |
+| Rows written | 1,160 × (5 × 6 + 4) | 39,400/s | 16 shards, about 2,500/s each |
 | Open orders | 1,160/s × 60 s | 69,600 | Deadlines kept in the database |
 | Storage | 10M × 8 KB × 365 | 80 GB a day; 29 TB a year; 88 TB with 3 copies | Keep 90 days, then archive |
 | Network | in: 1,160 × 4 KB; out: 11,570 × 2 KB | 4.6 MB/s (37 Mbit/s); 23 MB/s (185 Mbit/s) | Not a concern |
@@ -99,7 +99,7 @@ The more interesting number is how many orders are open at once. If an average o
 
 ## 5. Core entities [13–16 min | 3 min]
 
-**Say:** An order has items, for example a room and an airport transfer. A step is one action for one item: reserve, authorize, confirm, mark as sold, capture, notify. A step has its own state, a deadline and the key we send to the other service. The order also stores the version of the plan it started with. That matters later, when we change the plan while orders are still open.
+**Say:** An order has items, for example a room and an airport transfer. A step is one action for one item: reserve, authorize, confirm, mark as sold, or capture. A step has its own state, a deadline and the key we send to the other service. The order also stores the version of the plan it started with. That matters later, when we change the plan while orders are still open. A message to the customer is not a step. It follows from an event, so it can never block an order.
 
 **Board:**
 
@@ -107,7 +107,7 @@ The more interesting number is how many orders are open at once. If an average o
 |---|---|---|
 | Order | `order_id` | `PROCESSING`, `ACTION_NEEDED`, `CANCELLING`, `NEEDS_REVIEW`; ends as `CONFIRMED` or `CANCELLED` |
 | Order item | `order_id, item_no` | Supplier, price, cancellation terms |
-| Step | `order_id, step, item_no, attempt` | `PENDING → SENT → SUCCEEDED`, `FAILED` or `UNKNOWN` |
+| Step | `order_id, step, item_no, attempt` | `PENDING → SUCCEEDED`, `FAILED` or `UNKNOWN` |
 | Outgoing command | `command_id` | Built from the step's key |
 | Received result | `message_id` | Saved once |
 
@@ -167,7 +167,7 @@ outbox(id PK, order_id, destination, payload, published_at)
 
 Inventory, Payment and the supplier link do the work in their own databases. They send their results to a results topic. The orchestrator reads a result, checks that this order is really waiting for it, and in one transaction saves the new state and the next command. Then it forgets everything. Any worker can take the next step, because the plan is in the database.
 
-The orchestrator has a second job. It looks for steps whose deadline has passed and decides what to do: ask again, look it up, or undo.
+The orchestrator has a second job. It looks for steps whose deadline has passed and decides what to do: ask again, look it up, or undo. Those are commands too, so they take the same way through the broker.
 
 Notification listens for confirmed orders. It's outside the plan on purpose. A broken email server must never stop a booking. Support staff use the same API to see an order's steps and to press "retry" or "cancel", so repairs follow the same rules as everything else.
 
@@ -183,7 +183,7 @@ Notification listens for confirmed orders. It's outside the plan on purpose. A b
 
 ### A. One safe step (3 min)
 
-**Say:** Every step follows the same pattern. We save it as pending, together with its command. The relay sends it, maybe more than once. The other service does the work once, because it knows the key. The result comes back, maybe more than once. We apply it only if the step is still waiting.
+**Say:** Every step follows the same pattern. We save it as pending, together with its command. The relay sends it, maybe more than once. The other service does the work once, because it knows the key. The result comes back, maybe more than once. We apply it only if the step is still waiting. And before we choose the next step, we lock the order's row. If the customer has cancelled in the meantime, we see it and start to undo. If the cancel comes a moment later, it has to wait for us.
 
 The difficult case is silence. When the deadline passes, the step becomes UNKNOWN. What happens next depends on the owner. For our own services, I send the same command again with the same key. For an outside supplier that has no such keys, I look up the booking by our reference. I never send a new booking while the old one is unknown. If a supplier offers no lookup at all, a person must check each unknown booking, and I'd raise that cost before we sign the contract.
 
@@ -192,11 +192,15 @@ The difficult case is silence. When the deadline passes, the step becomes UNKNOW
 ```sql
 -- apply a result, in one transaction
 INSERT INTO inbox ... ON CONFLICT DO NOTHING;          -- 0 rows: a repeat, stop
+SELECT status FROM orders WHERE order_id = :o FOR UPDATE;   -- a cancel waits here, or came first
 UPDATE step SET state = 'SUCCEEDED', external_ref = :ref
  WHERE order_id = :o AND step = 'CONFIRM' AND item_no = 1 AND attempt = 1
-   AND state IN ('PENDING','SENT','UNKNOWN');          -- 0 rows: already undone, so cancel it
-INSERT INTO step (... 'SELL_ROOM' ...);                -- the next step
-INSERT INTO outbox (... MarkRoomSold ...);             -- and its command
+   AND state IN ('PENDING','UNKNOWN');                 -- 0 rows: already undone, so cancel it
+-- the locked status decides: PROCESSING -> 'SELL_ROOM', CANCELLING -> 'CANCEL_SUPPLIER'
+INSERT INTO step (... :next_step ...);
+INSERT INTO outbox (... the command for it ...);
+UPDATE orders SET version = version + 1, updated_at = now() WHERE order_id = :o;
+COMMIT;
 ```
 
 ### B. The pivot: undo before it, finish after it (3 min)
@@ -214,7 +218,6 @@ If something fails before the pivot, we go backwards. We void the authorization 
 | 3. **Confirm with the supplier (pivot)** | 30 s, then look up for 10 min | Void, release | Look up by our reference |
 | 4. Mark the room as sold | 5 s, well before the hold ends | Can't happen while the hold is alive; if it does, a person looks | Send the same key again |
 | 5. Collect the money | Before the authorization ends | Retry, authorize again, or ask for a new card | Payment settles it and tells us |
-| 6. Notify | 5 min | Retry; never blocks the order | Retry |
 
 **Decision:** The room hold of 30 minutes must be longer than steps 2 and 3 in the worst case, which is about 26 minutes. Every deadline must fit inside the one around it.
 
@@ -234,11 +237,11 @@ Now the failure. The supplier doesn't answer for thirty seconds. Maybe it never 
 
 ## 11. Scaling and hot spots [42–46 min | 4 min]
 
-**Say:** Orders don't share data, so I split them by order ID over eight shards, and results for one order always go to the same consumer. Workers have no memory, so I add more of them when the results topic falls behind.
+**Say:** Orders don't share data, so I split them by order ID over sixteen shards, and results for one order always go to the same consumer. Workers have no memory, so I add more of them when the results topic falls behind.
 
 Our own services aren't the bottleneck. Suppliers are. At peak we'd have thousands of supplier calls open, and one slow supplier could fill all the slots. So the supplier link gives each supplier its own pool, its own rate limit and its own breaker. When a breaker opens, search stops showing that supplier's rooms as bookable. It's better to hide a room than to accept an order we can't finish.
 
-Watching deadlines is cheap. There are 70,000 open orders over eight shards, so each shard looks at an index with about 9,000 rows, once a second.
+Watching deadlines is cheap. There are 70,000 open orders over sixteen shards, so each shard looks at an index with about 4,400 rows, once a second.
 
 **Decision:** Split by order. Isolate by supplier. Stop selling what you can't confirm.
 
@@ -256,7 +259,7 @@ Order of messages matters only within one order, so results use the order ID as 
 | A command is sent twice | The service returns its first result for that key |
 | A result arrives twice | `inbox` has the message ID already |
 | A late result | Accepted while the step is `UNKNOWN`. If we've already undone the step, zero rows change, and a cancel or refund step follows |
-| Two workers take the same step | The conditional update lets one of them win |
+| Two workers take the same step | The lock on the order lets one go first; the other finds nothing left to do |
 
 **Decision:** Same key for the same attempt. A new attempt, after a clear failure, gets a new key.
 
@@ -356,17 +359,21 @@ One authorization covers the whole order. For separate items, capture only the c
 
 **Answer to speak:** The cancel wins the right to stop the plan, but it can't stop a request that's already on its way. So I save "cancel requested" on the order and don't start any new step. The open step must first get an answer. If the supplier says no, we undo and finish. If the supplier says yes, we now have a confirmed booking that nobody wants, so we cancel it under its terms. Before that, we tell the customer if there's a fee. The screen shows "cancelling" during this time. What I'd never do is mark the order as cancelled at once, while a supplier may be about to confirm it.
 
-**Deeper explanation:** Both events change the same order row, so the database puts them in order:
+**Deeper explanation:** Both transactions lock the order's row first, so one of them always waits for the other:
 
 ```text
-cancel request:  UPDATE orders SET status = 'CANCELLING', version = version + 1
-                  WHERE order_id = :o AND status IN ('PROCESSING','ACTION_NEEDED','CONFIRMED')
-supplier result: saved on the step as usual; then look at the order status:
-                   PROCESSING  -> create the next step
-                   CANCELLING  -> create the CANCEL_SUPPLIER step instead
+cancel request, one transaction:
+  SELECT status FROM orders WHERE order_id = :o FOR UPDATE
+  PROCESSING, ACTION_NEEDED or CONFIRMED -> set CANCELLING
+  if no step is open: create the first undo step now
+
+supplier's result, one transaction:
+  SELECT status FROM orders WHERE order_id = :o FOR UPDATE     -- waits if a cancel is running
+  save the result on the step
+  PROCESSING -> create the next step      CANCELLING -> create CANCEL_SUPPLIER instead
 ```
 
-Whichever transaction commits first, the second one sees its result. There's no moment in which both "continue" and "cancel" are started. A confirmed order has no open step, so its cancellation starts at once.
+The lock is what makes this safe. If the result only read the status, without the lock, a cancel could commit between that read and the creation of the next step. Then a capture would go out after the customer had cancelled. With the lock, the second transaction always sees what the first one decided.
 
 **Trade-off and limits:** The customer may wait up to ten minutes for a final answer if the supplier is slow. If the rate has free cancellation, we can promise "you won't be charged" immediately, because we know that every outcome is free.
 
@@ -404,7 +411,7 @@ Whichever transaction commits first, the second one sees its result. There's no 
 | Workflow product | Timers, history, versions, a screen for operators | A new system to run or pay for; workflow code has strict rules |
 | Two-phase commit | Looks simple | Locks held during a supplier's call; suppliers don't support it |
 
-A quick test: 60 million steps a day. A service that charges per step is easy to compare. Multiply its price by 60 million before the first meeting.
+A quick test: 50 million steps a day. A service that charges per step is easy to compare. Multiply its price by 50 million before the first meeting.
 
 **Trade-off and limits:** Even with a product, the difficult parts remain ours: which step is the pivot, what each deadline is, and how to look up a supplier booking.
 

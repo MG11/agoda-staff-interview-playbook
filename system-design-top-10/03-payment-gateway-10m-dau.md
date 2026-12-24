@@ -83,7 +83,7 @@
 
 Storage grows by about 50 GB a day. The most interesting number is the last one. If only one payment in a thousand has no clear answer, that's 10,000 a day. People can't fix that by hand, so recovery must be automatic.
 
-**Board:** 10M payments a day, 10× peak. Per payment: 2 provider calls, 5 status reads, 15 rows and 5 KB stored. 5 KB per request in, 2 KB per status answer out.
+**Board:** 10M payments a day, 10× peak. Per payment: 2 provider calls, 5 status reads, 5 KB stored, and 22 row writes: 4 for keys, 4 for the payment, 4 for its two operations, 2 for the ledger, 4 for the outbox, 4 for provider events. 5 KB per request in, 2 KB per status answer out.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -91,7 +91,7 @@ Storage grows by about 50 GB a day. The most interesting number is the last one.
 | Status reads | 50M ÷ 86,400 | 579/s; peak 5,790/s, or 724/s per shard | The primary answers, so a status is never old |
 | Provider calls | 1,160 × 2 | 2,320/s | Limits agreed per provider |
 | Calls open at once | × 1 s; × 5 s when slow | 2,320; 11,600 | A cap per provider |
-| Rows written | 1,160 × 15 | 17,400/s | 8 shards, about 2,200/s each |
+| Rows written | 1,160 × 22 | 25,500/s | 8 shards, about 3,200/s each |
 | Storage | 10M × 5 KB × 365 | 50 GB a day; 18 TB a year; 55 TB with 3 copies | Monthly partitions |
 | Network | in: 1,160 × 5 KB; out: 5,790 × 2 KB | 5.8 MB/s (46 Mbit/s); 11.6 MB/s (93 Mbit/s) | Not a concern |
 | Unclear results | 10M × 0.1% | 10,000 a day | Automatic recovery |
@@ -249,7 +249,7 @@ Now the failure. The provider takes the money, but its reply is lost. We save UN
 
 ## 11. Scaling and hot spots [42–46 min | 4 min]
 
-**Say:** The API has no state, so I add servers. The data is split by payment, and one payment never needs two shards. Eight shards give about 2,200 row writes a second each at peak, with room to grow.
+**Say:** The API has no state, so I add servers. The data is split by payment, and one payment never needs two shards. Eight shards give about 3,200 row writes a second each at peak, with room to grow.
 
 The first bottleneck is outside: a provider that slows down. At five seconds per call, 11,600 calls would be open and every server would be waiting. So each provider has its own pool, for example 4,000 open calls. When the pool is full, or errors rise, a circuit breaker opens. New payments then go to the other provider. Payments that already started stay where they are.
 

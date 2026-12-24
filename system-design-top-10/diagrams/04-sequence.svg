@@ -1,31 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1127" viewBox="0 0 1500 1127" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1162" viewBox="0 0 1500 1162" role="img" aria-labeledby="t d" font-family="Arial, Helvetica, sans-serif">
 <title id="t">Order: reserve, authorize, confirm, capture, and a supplier that does not answer</title>
 <desc id="d">Dashed line: message through the broker. The orchestrator saves each step in the order database before and after every message.</desc>
 <defs>
 <marker id="a" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#2C3E50"/></marker>
 <marker id="r" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#7B8794"/></marker>
 </defs>
-<rect width="1500" height="1127" fill="#FFFFFF"/>
+<rect width="1500" height="1162" fill="#FFFFFF"/>
 <text x="30" y="38" font-size="25" font-weight="bold" fill="#17222E">Order: reserve, authorize, confirm, capture, and a supplier that does not answer</text>
 <text x="30" y="64" font-size="15.5" fill="#46535F">Dashed line: message through the broker. The orchestrator saves each step in the order database before and after every message.</text>
-<rect x="14" y="751" width="1472" height="308" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
-<path d="M130.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<rect x="14" y="751" width="1472" height="343" rx="6" fill="#FFF9F5" stroke="#B4483E" stroke-width="1.6"/>
+<path d="M130.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="c" x="15.0" y="92" width="230.0" height="58" rx="8" fill="#EEF1F5" stroke="#59636E" stroke-width="2"/>
 <text x="130.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Customer</text>
-<path d="M378.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<path d="M378.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="a" x="263.0" y="92" width="230.0" height="58" rx="8" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
 <text x="378.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Order API</text>
-<path d="M626.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<path d="M626.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="o" x="511.0" y="92" width="230.0" height="58" rx="8" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
 <text x="626.0" y="118" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Orchestrator</text>
 <text x="626.0" y="137" text-anchor="middle" font-size="13.5" fill="#46535F">+ order database</text>
-<path d="M874.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<path d="M874.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="i" x="759.0" y="92" width="230.0" height="58" rx="8" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
 <text x="874.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Inventory</text>
-<path d="M1122.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<path d="M1122.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="p" x="1007.0" y="92" width="230.0" height="58" rx="8" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
 <text x="1122.0" y="127" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Payment</text>
-<path d="M1370.0 150V1071" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
+<path d="M1370.0 150V1106" stroke="#A9B4BF" stroke-width="1.5" stroke-dasharray="4 5"/>
 <rect id="v" x="1255.0" y="92" width="230.0" height="58" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
 <text x="1370.0" y="118" text-anchor="middle" font-size="16" font-weight="bold" fill="#17222E">Supplier</text>
 <text x="1370.0" y="137" text-anchor="middle" font-size="13.5" fill="#46535F">through its link</text>
@@ -80,22 +80,25 @@
 <text x="626.0" y="805" text-anchor="middle" font-size="14" fill="#17222E">Step = UNKNOWN.</text>
 <text x="626.0" y="822" text-anchor="middle" font-size="14" fill="#17222E">Never send a second booking.</text>
 <rect x="881.0" y="843.0" width="234.1" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M626.0 867H1370.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<path d="M626.0 867H1370.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="998.0" y="860.0" text-anchor="middle" font-size="14.5" fill="#17222E">15. look up reference ord_5-room-1</text>
 <rect x="874.5" y="878.0" width="247.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M1370.0 902H626.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<path d="M1370.0 902H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="998.0" y="895.0" text-anchor="middle" font-size="14.5" fill="#17222E">16. found, V-8841: go on with step 10</text>
 <rect x="942.2" y="913.0" width="111.6" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M1370.0 937H626.0" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/>
+<path d="M1370.0 937H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="998.0" y="930.0" text-anchor="middle" font-size="14.5" fill="#17222E">17. or: not found</text>
 <rect x="821.0" y="948.0" width="354.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M626.0 972H1370.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
+<path d="M626.0 972H1370.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="998.0" y="965.0" text-anchor="middle" font-size="14.5" fill="#17222E">18. then cancel that reference, so it can’t appear later</text>
-<rect x="790.0" y="983.0" width="168.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M626.0 1007H1122.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
-<text x="874.0" y="1000.0" text-anchor="middle" font-size="14.5" fill="#17222E">19. void the authorization</text>
-<rect x="680.5" y="1018.0" width="139.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
-<path d="M626.0 1042H874.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
-<text x="750.0" y="1035.0" text-anchor="middle" font-size="14.5" fill="#17222E">20. release the room</text>
-<g font-size="14" fill="#46535F"><path d="M30 1102h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="1107">synchronous call</text><path d="M218 1102h42" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/><text x="270" y="1107">response</text><path d="M356 1102h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="408" y="1107">asynchronous message</text></g>
+<rect x="873.7" y="983.0" width="248.6" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M1370.0 1007H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="998.0" y="1000.0" text-anchor="middle" font-size="14.5" fill="#17222E">19. cancelled: only now undo our side</text>
+<rect x="790.0" y="1018.0" width="168.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 1042H1122.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="874.0" y="1035.0" text-anchor="middle" font-size="14.5" fill="#17222E">20. void the authorization</text>
+<rect x="680.5" y="1053.0" width="139.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<path d="M626.0 1077H874.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
+<text x="750.0" y="1070.0" text-anchor="middle" font-size="14.5" fill="#17222E">21. release the room</text>
+<g font-size="14" fill="#46535F"><path d="M30 1137h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="1142">synchronous call</text><path d="M218 1137h42" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/><text x="270" y="1142">response</text><path d="M356 1137h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="408" y="1142">asynchronous message</text></g>
 </svg>
