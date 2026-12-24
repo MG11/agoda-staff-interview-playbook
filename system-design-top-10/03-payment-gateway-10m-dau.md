@@ -407,7 +407,7 @@ For a stay that is three months away, don't reserve money at all. Save the card 
 **Deeper explanation:**
 
 1. Fence: wait until the old region's permission to write has run out, because we may not be able to reach it. Then raise the writer epoch, so its late messages are refused. [Question 6](06-multi-region-failover.md#9-deep-dives-3137-min--6-min) shows how.
-2. Promote the copy, and open it for new payments.
+2. Promote the copy, and open it for new payments. We don't have to repair first, as we do for hotel rooms in question 6: a new payment doesn't depend on the missing ones, but a free room does.
 3. For each provider, list all operations since "last copied time minus 15 minutes". Compare by the payment ID and operation ID in the metadata.
 4. Insert missing payments and operations, then hand everything PENDING to the settler.
 5. Allow refunds for that period only after this comparison, because a refund needs the full history.
