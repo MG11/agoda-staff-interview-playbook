@@ -9,7 +9,7 @@
 
 **Prompt to practice:** Design a URL shortener. A user gives us a long address and gets a short link. A click on the short link leads to the long address. Then the follow-up: delete a link 30 days after somebody used it for the last time.
 
-**The answer in one line:** answer clicks from memory, save "last used" at most once a day per link, and let one conditional write decide between "still used" and "ended".
+**The answer in one line:** answer clicks from memory, save "last used" about once a day per link, and let one conditional write decide between "still used" and "ended".
 
 ## 60-minute agenda
 
@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,160 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 26 minutes for questions, pauses and redirection.
+**Workload check:** about 2,290 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 23 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -70,7 +70,7 @@
 |---|---|
 | Redirect | p95 ≤ 20 ms in our servers, 99.99% available |
 | Create | p95 ≤ 300 ms, 99.9% available |
-| End of an idle link | Never before 30 full days, at most 1 day later |
+| End of an idle link | Never before 30 full days; about 1 day later at most, except after a failure |
 | Code used for a second page | Never |
 | Blocked link | Stops everywhere within 1 minute |
 | Created links | None lost when a zone fails |
@@ -81,11 +81,11 @@
 
 **Say:** I'll assume ten million new links and one billion clicks a day. That's a hundred clicks for each new link. At a tenfold peak, we have 116,000 clicks a second. If the CDN answers 60% of them, 46,000 reach our servers, and with a good cache, only 4,600 reach the database.
 
-Now the 30 days. The simple solution writes "last used" on every click. That turns 116,000 cheap reads into 116,000 writes a second. But I don't need every click. I need to know if a link was used today. About sixty million different links are clicked in a day. So with one write per link and day, I have 694 writes a second on average, and 6,900 at peak. That's seventeen times less.
+Now the 30 days. The simple solution writes "last used" on every click. That turns 116,000 cheap reads into 116,000 writes a second. But I don't need every click. I need to know if a link was used today. About sixty million different links are clicked in a day. So with one write per link in 23 hours, I have 725 writes a second on average, and 7,250 at peak. That's sixteen times less. I'll explain the 23 hours later.
 
-The rule also helps me. If a link lives 45 days on average, there are only 450 million live links. That's 225 gigabytes, and it stops growing.
+The rule also helps me. If a link lives 45 days on average, and its row is deleted a week later, there are only 520 million rows. That's 260 gigabytes, and it stops growing.
 
-**Board:** 10M new links and 1B clicks a day, 10× peak. 60M different links clicked per day. A link lives 45 days on average. 500 B per row and per answer. The CDN answers 60% of the clicks, the cache 90% of the rest.
+**Board:** 10M new links and 1B clicks a day, 10× peak. 60M different links clicked per day. A link lives 45 days on average, its row 7 days longer. 500 B per row and per answer. The CDN answers 60% of the clicks, the cache 90% of the rest.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -94,8 +94,8 @@ The rule also helps me. If a link lives 45 days on average, there are only 450 m
 | Clicks at our servers | 116,000 × 40% | 46,300/s at peak | A few servers per region |
 | Reads from the database | 46,300 × 10% | 4,630/s at peak | The cache protects it |
 | "Last used", every click | 1 write per click | 116,000/s at peak | Too much for no benefit |
-| "Last used", once a day | 60M ÷ 86,400 | 694/s; peak 6,940/s | 17 times less |
-| Live links | 10M × 45 days × 500 B | 450M rows, 225 GB; 675 GB with 3 copies | One key-value store |
+| "Last used", once in 23 h | 60M × 24/23 ÷ 86,400 | 725/s; peak 7,250/s | 16 times less |
+| Stored links | 10M × 52 days × 500 B | 520M rows, 260 GB; 780 GB with 3 copies | One key-value store |
 | Without the end rule | 10M × 365 × 500 B | 1.8 TB more each year | The rule saves money |
 | Codes with 7 characters | 62⁷ | 3.5 trillion, enough for 960 years | Never use one twice |
 | Network | 116,000 × 500 B | 58 MB/s (0.5 Gbit/s) | Small |
@@ -121,7 +121,7 @@ The rule also helps me. If a link lives 45 days on average, there are only 450 m
 
 ## 6. APIs [16–20 min | 4 min]
 
-**Say:** Four calls. Create returns the short link and the date on which it ends if nobody uses it. The click is a normal web request. I answer with 302, not with 301, and I'll explain this later, because it decides whether the 30 days work at all. The header says that a browser must not reuse the answer, but our CDN may keep it for sixty seconds.
+**Say:** Four calls. Create returns the short link and the date on which it ends if nobody uses it. The click is a normal web request. I answer with 302, not with 301, and I'll explain this later, because it decides whether the 30 days work at all. The header says that a browser must not reuse the answer, but our CDN may keep it for up to sixty seconds.
 
 After the end, the answer is 410, "gone". For a code that we never created, it's 404. The owner can look at a link and delete it.
 
@@ -135,8 +135,8 @@ POST /v1/links                                         Idempotency-Key: k_8
 
 GET /aZ4k9Qp
 302   Location: https://example.com/hotels?city=bangkok
-      Cache-Control: max-age=0, s-maxage=60
-410   ended or deleted               404   never existed
+      Cache-Control: max-age=0, must-revalidate, s-maxage=60      (60 or less, section 9B)
+410   ended or deleted               404   never existed           (both with no-store)
 
 GET /v1/links/aZ4k9Qp                (owner)
 200 {"long_url":"...","last_used_about":"2027-01-03","ends_if_unused_on":"2027-02-03"}
@@ -160,7 +160,7 @@ link          key: code
               long_url, owner_id, state (ACTIVE, BLOCKED, DELETED), created_at,
               used_at, ends_at, delete_after,       -- delete_after is the store's own deletion time
               rev                                   -- grows with every change of the row
-own_name      key: name       -> code, reserved_until
+own_name      key: name       -> code, owner_id, reserved_until      (empty while the link's row exists)
 owner_links   key: owner_id, sort: created_at  -> code
 number_block  key: "links"    -> next_number
 request       key: owner_id + Idempotency-Key  -> code      (kept for one day)
@@ -172,11 +172,11 @@ request       key: owner_id + Idempotency-Key  -> code      (kept for one day)
 
 **Say:** I'll draw two paths that meet in the database. From the left comes the visitor. The CDN is near her. If somebody clicked the same link in the last minute, the CDN answers, and we don't even notice. Otherwise, the redirect service looks into its memory and into the link cache. If the link isn't there, it reads the database. The cache keeps a link for two days after a click.
 
-Then comes the small extra step. If `used_at` is older than 23 hours, the service saves the new time. This happens once a day per link, so only one visitor waits about five milliseconds longer. If the database doesn't answer within 50 milliseconds, she goes on anyway, and the time goes into a small queue called "late marks". A worker saves it when the database is back.
+Then comes the small extra step. If `used_at` is older than 23 hours, the service saves the new time. This happens once a day per link, so only one visitor waits about five milliseconds longer. If the database doesn't answer within 50 milliseconds, the time goes into a small queue called "late marks", and she goes on anyway. A worker saves it when the database is back.
 
 From the right comes the creator. The link API checks the address against a list of dangerous sites. It takes the next number from its own block, turns it into a code, and saves the row. The block has 10,000 numbers, so the API asks the counter only once every few seconds, even at peak.
 
-If a link is blocked or deleted, the API changes the row and writes the new state into the cache. It doesn't just remove the entry. Otherwise, a server that has read the old row a moment earlier could put it back. After sixty seconds, the CDN has forgotten the old answer too.
+If a link is blocked or deleted, the API changes the row and writes the new state into the cache. It doesn't just remove the entry. Otherwise, a server that has read the old row a moment earlier could put it back. The servers' memory and the CDN can still have the old answer, but together for sixty seconds at most. A server tells the CDN only the seconds that are left.
 
 **Board:** diagram 1.
 
@@ -194,15 +194,15 @@ If a link is blocked or deleted, the API changes the row and writes the new stat
 
 So I count. Every link gets the next number, and a number never comes back, even when its row is gone. But plain numbers are easy to guess: after 1,000 comes 1,001. So I mix the number with a secret, reversible function, and write the result with 62 characters. Different numbers always give different codes.
 
-And I get a present. I can turn a code back into its number. If the number is far above the counter, this code never existed. So I answer 404 without asking the database. "Far" means more than a day of new links. The counter moves while a server still remembers the old value, and a brand-new link must never get a 404.
+And I get a present. I can turn a code back into its number. If the number is far above the counter, this code never existed. So I answer 404 without asking the database. "Far" means ten million. Our servers read the counter once a minute, and even at peak, ten million numbers last for two hours. So a brand-new link never gets a 404.
 
-**Board:** `code = base62( mix(secret, number) )`, 7 characters. `mix` is a permutation of 0 to 62⁷ − 1, so there are no collisions. Blocks: `next_number += 10,000` in one atomic update; numbers of a crashed server are simply lost. A number is "unknown" only above `counter + 10M`.
+**Board:** `code = base62( mix(secret, number) )`, 7 characters. `mix` is a permutation of 0 to 62⁷ − 1, so there are no collisions. Blocks: `next_number += 10,000` in one atomic update; numbers of a crashed server are simply lost. A number is "unknown" only above `counter + 10M`. Below the counter, but no row: 410, because it was deleted. (Or it was lost in a crash, and then nobody has this link.)
 
 ### B. Thirty days without a write per click (3 min)
 
 **Say:** The rule is: if the saved time is older than 23 hours, save the new time. Otherwise, do nothing. Let me check the promise. The last saved time is S. A click after S plus 23 hours is saved again, except that the CDN can hide clicks from us for one more minute. So the real last use is at most 23 hours and one minute after S. The link ends at S plus 31 days. So at least thirty full days have passed since the real last use, with almost an hour to spare. With 24 hours, that one hidden minute would break the promise.
 
-The write has a condition: only if the link hasn't ended. So a click and the end can't both win. The row decides.
+The write has a condition: only if the link hasn't ended. So a click and the end can't both win. The row decides. And before I say "ended", I look into the cache and the database again, because another server may have seen a click.
 
 Why do I count from the last mark, and not by calendar day? With calendar days, all popular links would write in the first minutes after midnight. This way, each link has its own clock, and the writes are spread over the day.
 
@@ -210,16 +210,15 @@ Why do I count from the last mark, and not by calendar day? With calendar days, 
 
 ```text
 click on code c at time t
-  row = memory, cache or database
-  if row.state != ACTIVE or t >= row.ends_at:        read the database once, to be sure;
-                                                     still ended or blocked: answer 410
+  row = memory, link cache or database
+  blocked: answer 410
+  t >= row.ends_at: look again in the cache and the database; still ended: answer 410
   if t - row.used_at > 23 h:
       update row: used_at = t, ends_at = t + 31 days, delete_after = t + 38 days
-         only if  state = ACTIVE  and  ends_at > t  and  used_at < t
-      condition false: look at the returned row -> somebody else saved a newer time: fine
-                                                 -> it has ended or is blocked: answer 410
-      no answer in 50 ms: put (c, t) into "late marks", and write the new time into the cache
-  answer 302
+         only if  state = ACTIVE  and  ends_at > t  and  used_at < t - 23 h
+      it has ended or is blocked: answer 410
+      no answer in 50 ms: put (c, t) into "late marks"
+  answer 302, and the CDN may keep it for 60 s minus the age of my copy
 ```
 
 **Decision:** Count instead of guessing. Save once a day instead of every time.
@@ -228,9 +227,9 @@ click on code c at time t
 
 **Say:** A user creates a link. The API checks the address, takes the next number and saves the row, with an end date in 31 days. A day later, a visitor clicks. The link isn't in the cache, so we read the row. The last mark is 26 hours old, so we save the new time and move the end. She gets a 302. All other clicks in the next 23 hours come from the cache and write nothing.
 
-Now the failure. The next day, the first click arrives at ten o'clock, and the database doesn't answer. The link is still in the cache, so the visitor goes through. But the time isn't saved. If nobody clicks again, this link would end some hours too early. So the time goes into the late marks. At 10:20, the database is back, and the worker saves the use with its real time, ten o'clock. Its condition is: "had the link already ended at ten o'clock?" No, so the click counts.
+Now the failure. The next day, the first click arrives at ten o'clock, and the database doesn't answer. The link is still in the cache, so the visitor can go through. But if we don't save the time and nobody clicks again, this link will end some hours too early. So the time goes into the late marks first, and then she gets her 302. At 10:20, the database is back, and the worker saves the use with its real time, ten o'clock. It doesn't ask if the link has ended since then. She got through, so her click counts.
 
-And the quiet case. Nobody clicks for 31 days after the last mark. The next visitor gets "this link has ended". The row stays for seven more days, so a late mark still finds it, or the owner can bring the link back. Then the database deletes it.
+And the quiet case. Nobody clicks for 31 days after the last mark. For the next visitor, the service asks the database once more, and then it says "this link has ended". The row stays for seven more days, so a late mark still finds it, or the owner can bring the link back. Then the database deletes it.
 
 **Board:** diagram 2.
 
@@ -242,13 +241,13 @@ And the quiet case. Nobody clicks for 31 days after the last mark. The next visi
 
 ## 11. Scaling and hot spots [42–46 min | 4 min]
 
-**Say:** Think of one link in a television show: 500,000 clicks a second on one code. For the database, that's nothing, because the CDN answers. If the CDN has 300 locations and each one asks us once a minute, we see five requests a second. The key point is that no click needs a write. If I had a counter in the row, this one row would break everything.
+**Say:** Think of one link in a television show: 500,000 clicks a second on one code. For the database, that's nothing, because the CDN answers. If the CDN has 300 locations and each one asks us once or twice a minute, we see about ten requests a second. The key point is that no click needs a write. If I had a counter in the row, this one row would break everything.
 
 The second case is somebody who tries random codes to find other people's links. Those codes aren't in any cache, so each try would be a database read. Here the counter helps. After ten years, only 1% of all codes exist. For the other 99%, I see from the number alone that they don't, and answer 404 without a read. An address with many 404s also gets a lower limit.
 
 More data is easy: the store is split by code. More servers are easy too, because a redirect server keeps nothing that matters.
 
-But let me say clearly: a short link isn't a secret. For private documents, I'd offer codes with twelve characters and a login.
+But let me say clearly: a short link isn't a secret. For private documents, I'd offer longer codes under their own path, `/p/`, and a login.
 
 **Decision:** Popular links are the CDN's work. Unknown codes are arithmetic. The database sees only the middle.
 
@@ -262,19 +261,20 @@ But I can still use the CDN for sixty seconds. I don't need to see every click. 
 
 | Repeat or late message | What makes it harmless |
 |---|---|
-| Two servers save the same mark | `used_at < t`: the older time never replaces the newer one |
-| A late mark is saved twice | The same condition |
-| "Create" is sent twice | The `Idempotency-Key` returns the same code |
+| Two servers save the same mark | `used_at < t - 23 h`: only the first one changes the row |
+| A late mark is saved twice | `used_at < t`: the second time, nothing changes |
+| "Create" is sent twice | One transaction saves the `Idempotency-Key` and the link, so the second call returns the same code |
 | An old row reaches the cache after a block | The cache keeps the row with the higher `rev`; for the same `rev`, the later `used_at` |
-| A cached row says "ended", but another server has just saved a use | We ask the database before we answer 410 |
-| A blocked link is still in the CDN | For at most 60 s; for dangerous links, we also tell the CDN to remove it |
+| A cached row says "ended", but another server has just saved a use | We look into the cache and the database before we answer 410 |
+| A blocked link is still in a server's memory or in the CDN | Together for at most 60 s; for dangerous links, we also tell the CDN to remove it |
+| A browser or the CDN remembers a 404 or 410 | It can't: `no-store` |
 | The database deletes a row late | `ends_at` already gives 410 |
 
 **Decision:** Each cache may hide clicks, but never for as long as a day.
 
 ## 13. Failures and signals [50–54 min | 4 min]
 
-**Say:** I sort failures by one question: could a link end too early? If yes, I stop ending links. So there's one switch: "no link ends today". It adds days to all end dates when we compare them. We use it if late marks are more than an hour old, or after we lost a region.
+**Say:** I sort failures by one question: could a link end too early? If yes, I stop ending links. So there's one switch: "no link ends". It adds five days to all end dates, when we compare them and in the condition of the write. More isn't possible, because the row is deleted after seven days. The switch turns itself on when a late mark is older than a minute. And I turn it on after we lost a region.
 
 I'd watch five signals. The time of a redirect at our servers. The share of clicks that the cache answers. The age of the oldest late mark. The number of links that ended today, compared with a normal day. If it suddenly doubles, we've probably stopped saving marks. And the number of 410 answers. If many people click on ended links, thirty days may be the wrong rule, and the business should know.
 
@@ -284,31 +284,31 @@ I'd watch five signals. The time of a redirect at our servers. The share of clic
 |---|---|
 | The database is silent | Links in the cache work; marks go to the queue; creating links fails for some minutes |
 | The link cache is lost | Up to 46,000 reads a second on the database: servers keep links in memory for 60 s and share one read per link |
-| Late marks are more than 1 hour old | No link ends until they're saved |
+| Late marks are more than 1 minute old | No link ends until they're saved, for up to 5 days |
 | The number counter is down | Each API server still has its block. With 8 servers at peak, that's about a minute, so each one keeps a second block ready |
 | The CDN fails | Clicks come to us directly: 116,000/s; servers for this peak must exist |
 | A dangerous link gets through | Block it, tell all caches, check all links of the same owner |
 
-**Decision:** When in doubt, a link lives longer. One extra day hurts nobody.
+**Decision:** When in doubt, a link lives longer. Some extra days hurt nobody.
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** For creating, I need strong consistency: the user gets the link only after it's saved in two zones. For clicks, a copy that's a minute old is fine. For "last used", I need something special, and it's easy: the later time is always right. So copies can never really disagree. After losing a region, some seconds of marks and new links are missing. So we add two days to all end dates. And the counter jumps ahead by a million. Then no number can appear twice, even if the last blocks were lost.
+**Say:** For creating, I need strong consistency: the user gets the link only after it's saved in two zones. For clicks, a copy that's a minute old is fine. For "last used", I need something special, and it's easy: the later time is always right. So copies can never really disagree. After losing a region, some seconds of marks and new links are missing. Most of the marks I can get back, because the CDN has a log of the clicks. Until that's done, no link ends. And the counter jumps ahead by ten billion. Even if the old counter is still running somewhere, it needs months to get that far. So no number can appear twice.
 
 **Board:**
 
 | Data | Copies | RPO | RTO |
 |---|---|---|---|
 | Links | 3 zones, saved in 2 before we answer; background copy in another region | 0 for a zone; seconds for a region | Seconds; redirects at once from the copy, creating in 15–30 min |
-| Number counter | The same | 0; after a region loss, jump ahead by 1M | The same |
-| Late marks | Queue with 3 copies | 0 for a zone | Minutes |
+| Number counter | The same | 0 for a zone; after a region loss, jump ahead by 10 billion (0.3% of all codes) | The same |
+| Late marks | Queue with 3 copies | 0 for a zone; for a region, most of them from the CDN's log | Minutes |
 | Link cache | None | Not needed | Fills in minutes |
 
 **Decision:** Skipping numbers is free. Repeating one isn't. So after every doubt, I jump ahead.
 
 ## 15. Recap and questions [57–60 min | 3 min]
 
-**Say (1 minute):** A click is one lookup in memory, and the answer is a 302. The database has one row per code. "Last used" is saved at most once in 23 hours, and the link ends 31 days after that. So it's never too early, and I write seventeen times less.
+**Say (1 minute):** A click is one lookup in memory, and the answer is a 302. The database has one row per code. "Last used" is saved at most once in 23 hours, and the link ends 31 days after that. So it's never too early, and I write sixteen times less.
 
 My three main decisions are counted numbers instead of random codes, 302 instead of 301, and two dates: one for the visitor, one for the deletion. The bottleneck would be a write per click. I don't have one.
 
@@ -333,10 +333,20 @@ The main trade-off is precision. The owner sees "last used about the 3rd of Janu
 | Click at | What the server does | Result |
 |---|---|---|
 | 11:59:59, database answers | Update with `ends_at > 11:59:59`: true | 302, ends in 31 days |
-| 11:59:59, database is silent | 302 from the cache, late mark with 11:59:59 | The worker saves it at 12:20, because the click was in time |
-| 12:00:01 | `t >= ends_at`: no update at all | 410 |
+| 11:59:59, database is silent | Late mark with 11:59:59, then a 302 from the cache | The worker saves it at 12:20: she got through, so it counts |
+| 12:00:01 | The cache and the database both say "ended" | 410 |
 
-In the second case, the server also writes the new time into the cache, so visitors between 12:00 and 12:20 don't notice anything. Only if the cache loses this entry in those twenty minutes could somebody see an error. That needs two rare failures at the same time.
+In the second case, visitors between 12:00 and 12:20 don't notice anything. The new time is also in the link cache, and every server looks there before it says "ended". After one minute, the waiting mark stops all endings anyway. Only if the cache has lost this one entry, in exactly this minute, could somebody see an error. That needs two rare failures at the same time.
+
+These are the exact rules for a silent database. I checked them with a simulation (see the sources below):
+
+| Rule | Without it |
+|---|---|
+| A late mark needs only `state = ACTIVE` and `used_at < t`; the end isn't checked again | She got through, but the next visitor gets "ended" |
+| No answer in the second look: the link lives (up to 5 days longer) | The cache may have missed the newest mark, and we can't check it |
+| The five extra days also count in the condition of the update | The link works, but its new use isn't saved, so it ends too early |
+| My copy keeps its age, even if I put the time of a late mark into it | A blocked link can live longer than a minute |
+| A late mark only changes the time in an existing cache entry; it never adds an old row | An old row can bring a blocked link back |
 
 Clocks matter here. Our servers can differ by some milliseconds, and nobody notices. If a server is wrong by minutes, it could end links too early. So a server with a bad clock takes itself out of service.
 
@@ -362,7 +372,7 @@ Clocks matter here. Our servers can differ by some milliseconds, and nobody noti
 
 One case needs care. Some companies open links from emails in a scanner, and the employee clicks later. The scanner doesn't count, but her click does. So nothing is lost.
 
-For the CDN, this means that robots and people need separate entries. Otherwise, a robot's request fills the CDN for a minute and hides a person's click. For a rare link, that could be the only click of the month.
+For the CDN, this means that robots and people need separate entries. Otherwise, a robot's request fills the CDN for a minute and hides a person's click. For a rare link, that could be the only click of the month. And a robot must not keep a link alive in the CDN after its end. That's why the CDN never gets more seconds than the link still has.
 
 **Trade-off and limits:** These rules get old quickly, because new programs appear each month. I'd look at the largest unknown visitors once a month instead of building something clever.
 
@@ -372,22 +382,24 @@ For the CDN, this means that robots and people need separate entries. Otherwise,
 
 **If asked:** "Users want their own names, like 'summer-sale'. How do you avoid conflicts, and what happens when such a link ends?"
 
-**Answer to speak:** Own names live in the same address space as the codes, so I separate them by form. A generated code always has exactly seven letters and digits. An own name needs at least eight characters or a hyphen. So they can never collide. Two people may want the same name at the same time. Then one write with the condition "only if this name is free" decides, and the second person gets "taken". When the link ends, I don't free the name at once. People remember names, and old posters still carry them. So it stays reserved for a year. The old owner can use it again, and nobody else can.
+**Answer to speak:** Own names live in the same address space as the codes, so I separate them by form. A generated code always has exactly seven letters and digits. An own name needs at least eight characters or a hyphen. So they can never collide. Two people may want the same name at the same time. Then one write with the condition "only if this name is free" decides, and the second person gets "taken". When the link ends, I don't free the name at once. People remember names, and old posters still carry them. So it stays reserved for a year. The old owner can use it again, and nobody else can. After that year, it may lead to somebody else's page. So my promise from the start is only for generated codes.
 
 **Deeper explanation:**
 
 ```text
-create with name "summer-sale":
-  1. save name -> code      only if the name doesn't exist, or its reservation is over
-  2. save the link row      as usual
-  crash between 1 and 2:    the name points to nothing; the retry with the same
-                            Idempotency-Key uses the same code and finishes step 2
-  nobody tries again:       a job frees names that have had no link for an hour
+create with name "summer-sale", in one transaction:
+  request row   Idempotency-Key -> code     a second call gets the same code
+  name row      summer-sale -> code         only if the name is new, or its reserved_until is over
+  link row      as usual
+  all of them or nothing, so there's never a name without a link
+
+the old link's row is deleted, a week after its end:
+  the link worker sets reserved_until = today + 1 year; until then, the name isn't free
 ```
 
-Some names are never allowed: our own pages such as "login" and "help", well-known brands, and insults. The list is checked before step 1. Names are compared in lower case, so "Summer-Sale" and "summer-sale" are the same.
+DynamoDB can change up to 100 rows in one such transaction, for twice the normal price. Some names are never allowed: our own pages such as "login" and "help", well-known brands, and insults. This list is checked first. Names are compared in lower case, so "Summer-Sale" and "summer-sale" are the same.
 
-A click on a name needs two lookups: from the name to the code, and from the code to the address. I store both results in the cache under the name, so it's one lookup again.
+A click on a name needs two lookups: from the name to the code, and from the code to the link. I cache them in two entries. One common entry would be a little faster. But then a block would have to change two places, and one of them could be forgotten.
 
 **Trade-off and limits:** With a year of reservation, good names get rare. One year is a business decision. For a company account, I'd reserve them as long as the account exists.
 
@@ -407,7 +419,7 @@ A click on a name needs two lookups: from the name to the code, and from the cod
 
 **Trade-off and limits:** The report can differ a little from what a customer counts on the own page, because some people close the page before it loads. I'd say that in the help text.
 
-**Likely cross-question:** "Could the logs also give you 'last used'?" Yes, and it would even remove the write from the redirect. But then the end of a link depends on the log job. If that job stops for a day, links end too early. I prefer the direct mark for the promise, and logs for the report.
+**Likely cross-question:** "Could the logs also give you 'last used'?" Yes, and it would even remove the write from the redirect. But then the end of a link depends on the log job. If that job stops for a day, links end too early. I prefer the direct mark for the promise, and logs for the report and for repairs after we lost a region.
 
 ### Follow-up 5: links to dangerous pages
 
@@ -420,11 +432,12 @@ A click on a name needs two lookups: from the name to the code, and from the cod
 ```text
 1. link row: state = BLOCKED, no delete_after  -- the truth, and it isn't cleaned up
 2. link cache: the new row with a higher rev   -- at once, an old row can't replace it
-3. servers keep links in memory for ≤ 60 s     -- gone after a minute
-4. CDN: ≤ 60 s, plus an explicit removal       -- seconds
+3. servers keep a row in memory for ≤ 60 s,    -- together at most a minute
+   the CDN gets only the seconds that are left
+4. CDN: an explicit removal                    -- usually seconds
 ```
 
-The mark can't bring a blocked link back, because its condition contains `state = ACTIVE`.
+The block is done only when steps 1 and 2 are both confirmed. If the cache doesn't answer, the API tries again. The mark can't bring a blocked link back, because its condition contains `state = ACTIVE`. Blocked rows stay: with 10,000 a day, that's only 2 GB a year.
 
 If one link is dangerous, others from the same owner probably are too. So a block starts a check of all links of this owner, of the last days.
 
@@ -436,28 +449,31 @@ If one link is dangerous, others from the same owner probably are too. So a bloc
 
 **If asked:** "The service should run in Asia, Europe and the US. Where do you save 'last used'?"
 
-**Answer to speak:** In the nearest region, all of them at the same time. That's the opposite of the hotel rooms in question 6, and the reason is nice. For a room, two regions can make decisions that exclude each other. For "last used", they can't. If Asia says ten o'clock and Europe says eleven, the later one is right, and nobody loses anything. So each region saves its own marks, the copies are exchanged in the background, and the larger time wins. For new links, each region gets its own blocks of numbers. So two regions can never create the same code, even if they can't reach each other for an hour.
+**Answer to speak:** Every link gets a home, the region where it was created. I can see it from the number behind the code. A click is answered in the nearest region from a local copy, so it's always fast. Only the mark travels. Once in 23 hours, the region sends the time of the click to the link's home, through a queue, and no visitor waits for it. So one row still decides, like for the hotel rooms in question 6. The important rule is about the end. Only the home may say "this link has ended", because only the home hears from all regions. If another region thinks so, it asks the home first. And if the home doesn't answer, the link works.
 
 **Deeper explanation:**
 
 | Data | How regions agree |
 |---|---|
-| `used_at` | The later time wins |
-| `ends_at` | Calculated from `used_at`, so it follows |
-| New links | Different number blocks, so no conflict |
-| `state = BLOCKED` | Always wins over a mark |
-| Own names | One home region decides, as in question 6 |
+| "Last used" and the end | One home for each link. A mark from another region is a late mark: every newer time counts |
+| New links | Each region has its own counter, some hundred billion apart, so the number shows the home |
+| Blocks | A small table that every region can write; a block always wins |
+| Own names | One region decides about all names, as in question 6 |
 
-One detail: a database whose rule is "the last writer wins" compares the time of writing, not my `used_at`. A late mark from ten o'clock, saved at 10:20, could then replace a mark from 10:15. Then the saved time is some minutes too old. So with several regions, I'd end links after 32 days instead of 31. But a block must never be lost this way. So I keep blocks in a separate small table that every region reads.
+Why don't I save the mark in the nearest region and let the database copy it? Many databases solve conflicts with "the last writer wins". They compare the time of writing, not my `used_at`. A late mark from ten o'clock, saved at 10:20, would then replace a mark from 10:15. With one home, there's no conflict.
 
-**Trade-off and limits:** A link that was created in Asia needs a second or two until Europe knows it. If a click is faster, Europe finds nothing. Then it asks the region of the block, which it knows from the number, before it answers 404.
+The home must also know what it hasn't heard yet. So each region sends a sign of life through the same queue every second. As long as one region is silent, the home ends nothing. That's the switch from section 13, so it works for up to five days.
 
-**Likely cross-question:** "What if a region is cut off for two days?" It continues to redirect and to create. But it doesn't end any links during that time, because another region may have seen a click.
+If a region is lost for good, another one becomes the home of its links. Before it ends anything, it reads the marks of the last minutes from the CDN's log. And it never continues the lost counter.
+
+**Trade-off and limits:** A link that was created in Asia needs a second or two until Europe knows it. If a click is faster, Europe finds nothing. Then it asks Asia, which it knows from the number, before it answers 404. And the automatic deletion is free only in one region. Each copy in another region costs a normal write.
+
+**Likely cross-question:** "What if a region is cut off for two days?" Clicks and new links work everywhere. The marks wait in the queues with their real times, and no link ends. Only a block is harder. Until this region is back, the CDN must refuse the dangerous code.
 
 ## Sources and provenance
 
 - **Prompt evidence:** the Reddit thread linked at the top was read on 23 December 2026. The post and the answer have different dates, and neither is the date of the interview. See the [evidence ledger](evidence.md#10-url-shortener-with-idle-expiry).
 - **Already in this playbook:** nothing. This question is new here.
 - **Books:** Alex Xu, *System Design Interview*, Volume 1, chapter 8, designs a URL shortener with seven characters from 62, compares counting with hashing, and explains 301 against 302 by traffic and by click statistics. The Grokking course has a chapter on the same service. Neither one has the rule "30 days from the last use", and it changes several of the usual answers.
-- **Checked while writing (25 December 2026):** [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-15.4), which lets caches keep a 301 without extra headers, but not a 302, and which explains 410 against 404; [DynamoDB's page on automatic deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html): usually within a few days, without cost for writes, and a row can still be changed until then; and its [`UpdateItem`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateItem.html), which can return the row when a condition fails. I also simulated 200,000 links with clicks at the worst moments: with a mark after 24 hours, some links ended up to a minute too early; with 23 hours, none did. And I ran a small test of the reversible mix with 200,000 numbers: no two codes were the same, and the first 20,000 codes turned back into their numbers.
-- **My own reasoning:** the 23-hour mark with 31 days, the two end dates, counted codes because rows are deleted, late marks, the switch that stops all endings, the numbers and the follow-up answers. None of it describes Agoda's real system.
+- **Checked while writing (25 December 2026):** [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-15.4), which lets caches keep a 301, a 404 and a 410 without extra headers, but not a 302, and which explains 410 against 404; [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111#section-5.2.2), where only `must-revalidate` forbids an old answer in every case; [DynamoDB's page on automatic deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html): usually within a few days, without cost for writes in the first region, and a row can still be changed until then; and its [`UpdateItem`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateItem.html), which can return the row when a condition fails; and [its transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html). I also simulated 400,000 links in one region, with a silent database, lost cache entries and blocks, and 400,000 links in three regions that lose contact. With the rules above, no link ended too early, except in the double failure of follow-up 1. With simpler rules, some did: a mark after 24 hours, a 410 without a second look, or an end that the nearest region decides alone. And I ran a small test of the reversible mix with 200,000 numbers: no two codes were the same, and the first 20,000 codes turned back into their numbers.
+- **My own reasoning:** the 23-hour mark with 31 days, the two end dates, counted codes because rows are deleted, late marks, the switch that stops all endings, one home for each link, the numbers and the follow-up answers. None of it describes Agoda's real system.

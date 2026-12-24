@@ -30,7 +30,7 @@
 <rect x="278" y="115" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
 <text x="363.0" y="144.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">CDN</text>
 <text x="363.0" y="163.6" text-anchor="middle" font-size="15" fill="#46535F">keeps a redirect</text>
-<text x="363.0" y="182.6" text-anchor="middle" font-size="15" fill="#46535F">for 60 s</text>
+<text x="363.0" y="182.6" text-anchor="middle" font-size="15" fill="#46535F">for up to 60 s</text>
 </g>
 <g id="r">
 <rect x="536" y="115" width="170" height="86" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
