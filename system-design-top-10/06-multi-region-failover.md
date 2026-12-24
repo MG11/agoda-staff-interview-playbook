@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,320 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 23 minutes for questions, pauses and redirection.
+**Workload check:** about 2,340 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 20 minutes. That leaves about 22 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -177,7 +177,7 @@ shard_lease(shard_id PK, epoch, valid_until)
 
 The second path is booking. The booking API in the US asks the home directory where hotel nine lives, and remembers the answer for five seconds. It forwards the booking to Asia over a connection that's always open, because opening a new one would take several trips. Asia's booking service does one normal transaction, if its lease is valid. A second zone confirms it. Europe gets it a few seconds later.
 
-The third path moves a home. The lease keeper in Asia asks the directory every ten seconds: "May we go on for thirty seconds more?" It writes the end time into Asia's own database. If the permission runs out, that database refuses every change to rooms, whoever sends it.
+The third path moves a home. The lease keeper in Asia asks the directory every ten seconds: "May we go on for thirty seconds more?" It writes the end time into Asia's own database. If the permission runs out, that database refuses every change to rooms. A trigger on the tables does this, so no program can forget the check. Only the repair tool is exempt.
 
 Outside probes test each region from three places. They really open a page and make a test booking. For pages, the global routing reacts to that by itself. For bookings, the failover control shows a person what it sees. When she says yes, it does the steps in a fixed order: close the old lease, promote the copy in Europe, repair, and only then write the new home.
 
@@ -187,7 +187,7 @@ Outside probes test each region from three places. They really open a page and m
 
 [Editable SVG](diagrams/06-architecture.svg)
 
-**Decision:** The directory gives the right to write. The database checks it. The network never has to deliver a "stop" message.
+**Decision:** The directory gives the right to write. The database enforces it. The network never has to deliver a "stop" message.
 
 ## 9. Deep dives [31–37 min | 6 min]
 
@@ -195,18 +195,22 @@ Outside probes test each region from three places. They really open a page and m
 
 **Say:** The dangerous moment isn't when Asia is dead. It's when we believe that Asia is dead, and it's still selling. We can't tell it to stop, because the network is exactly what's broken. So Asia must stop by itself.
 
-That's the job of the lease. The keeper starts counting thirty seconds from before it asked. The directory counts from when it answered, so Asia's time always ends first. Each transaction checks that ten seconds are left, and the database ends every transaction after five. So the last commit happens safely before the end. The other side waits for the full thirty seconds plus five more, because two clocks never run at exactly the same speed. Then it opens Europe. There's no moment with two homes.
+That's the job of the lease. The keeper starts counting thirty seconds from before it asked. The directory counts from when it answered, so Asia's time always ends first. Before every change, a trigger checks that ten seconds are left, and the database ends every transaction after five. So the last commit happens safely before the end. The other side waits for the full thirty seconds plus five more, because two clocks never run at exactly the same speed. Then it opens Europe. There's no moment with two homes.
 
 The lease also limits the damage. A region that is cut off can sell for about twenty seconds more, and Europe won't know about those bookings. With a lease of ten minutes, it would be ten minutes of bookings.
 
 **Board:**
 
 ```sql
--- the first statement in every transaction that changes rooms
-SELECT 1 FROM shard_lease
- WHERE shard_id = 4 AND epoch = :epoch
-   AND valid_until > clock_timestamp() + interval '10 seconds';    -- 0 rows: stop
--- the booking role has transaction_timeout = '5s' (PostgreSQL 17 or newer)
+-- in the property database, before every INSERT, UPDATE or DELETE on the room tables
+CREATE FUNCTION need_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user <> 'repair' AND NOT EXISTS (
+     SELECT 1 FROM shard_lease WHERE valid_until > clock_timestamp() + interval '10 seconds')
+  THEN RAISE EXCEPTION 'NOT_HOME'; END IF;
+  RETURN NULL;
+END $$;           -- used by one trigger per table: BEFORE ... FOR EACH STATEMENT
+-- all other roles that write have transaction_timeout = '5s' (PostgreSQL 17 or newer)
 ```
 
 ```text
@@ -215,6 +219,8 @@ lease keeper, every 10 s:
   "yes"             -> valid_until = t0 + 30 s
   "no" or no answer -> change nothing; the lease runs out by itself
 ```
+
+The booking service also compares the epoch of a forwarded request before it starts, so the caller gets a clear `NOT_HOME` with the new address.
 
 ### B. What a far copy may answer (3 min)
 
@@ -472,4 +478,4 @@ In practice, the database is the easy part. Personal data usually escapes throug
 - **Already in this playbook:** [the chapter on the key-value store and architecture review](../09-round3-kv-and-architecture-review.md) covers quorums between regions, and [the architecture comparison](../individual-solutions/round3/07-compare-architectures.md) names the home region as a pattern. The numbers for hotels, searches and changes come from [question 5](05-hotel-reservation-search.md).
 - **Books:** Alex Xu, *System Design Interview*, Volume 1, chapter 1, names three problems for several data centers: sending traffic to the right one, keeping data in sync, and testing in every place. This answer covers all three.
 - **Checked while writing (25 December 2026):** AWS on [disaster recovery with Aurora Global Database](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html) says that a failover usually loses seconds, that stopping the old writer is only a best effort, and that commits can be blocked when every copy is too far behind; AWS on [DynamoDB global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html) describes "last writer wins"; PostgreSQL added [`transaction_timeout`](https://www.postgresql.org/docs/release/17.0/) in version 17.
-- **My own reasoning:** the lease checked inside the database, the epoch before the version number, the five steps of the failover, the receipt, the numbers and the follow-up answers. None of it describes Agoda's real system.
+- **My own reasoning:** the lease enforced by a trigger (tried on PostgreSQL 17, together with the five-second limit), the epoch before the version number, the five steps of the failover, the receipt, the numbers and the follow-up answers. None of it describes Agoda's real system.
