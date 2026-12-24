@@ -82,9 +82,9 @@
 <rect x="1019.0" y="809" width="206.0" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
 <text x="1122.0" y="827" text-anchor="middle" font-size="14" fill="#17222E">10:08–10:18: compare 15 min</text>
 <text x="1122.0" y="844" text-anchor="middle" font-size="14" fill="#17222E">with payments and hotels</text>
-<rect x="865.0" y="865.0" width="266.0" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<rect x="806.6" y="865.0" width="382.8" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M1370.0 889H626.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
-<text x="998.0" y="882.0" text-anchor="middle" font-size="14.5" fill="#17222E">15. home of shard 4 = Europe, epoch 13</text>
+<text x="998.0" y="882.0" text-anchor="middle" font-size="14.5" fill="#17222E">15. home of shard 4 = Europe, epoch 13 starts after 88116</text>
 <rect x="676.9" y="900.0" width="146.2" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M378.0 924H1122.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="750.0" y="917.0" text-anchor="middle" font-size="14.5" fill="#17222E">16. forward, epoch 13</text>

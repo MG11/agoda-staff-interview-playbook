@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,270 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 25 minutes for questions, pauses and redirection.
+**Workload check:** about 2,320 words to say, or 18 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 23 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -158,6 +158,7 @@ The home directory is different. It must survive the loss of a region, and it mu
 ```sql
 -- home directory: majority store, 5 voters in 3 regions, 16 rows
 shard_home(shard_id PK, home_region, standby_region, epoch,
+           starts_after,                       -- last position taken over from the old epoch
            state, lease_until)                 -- state: OPEN, CLOSING, REPAIRING
 
 -- in every region
@@ -274,7 +275,9 @@ The directory isn't a bottleneck. It has sixteen rows and less than two lease re
 
 **Say:** I don't need a cache between regions, because each region already has everything. All prices take 38 gigabytes in memory and all texts about 100 on disk. If I loaded hotels only when somebody asks, the first visitor would wait for a trip around the world, and the copy would be empty exactly when Asia is gone.
 
-A move creates a special problem with versions. Say Asia's last change for one night had number 58. It reached the US, but not the database in Europe. After the move, Europe makes its own number 58, with different content. If the US compares only the numbers, it ignores Europe's change, and the page stays wrong. So the epoch comes first: 58 from epoch thirteen beats 58 from epoch twelve. And after a move, Europe sends every night that changed in the last fifteen minutes once more.
+A move creates a special problem with versions. Say Asia's last change for one night had number 58. It reached the US, but not the database in Europe. After the move, Europe makes its own number 58, with different content. If the US compares only the numbers, it ignores Europe's change, and the page stays wrong. So the epoch comes first: 58 from epoch thirteen beats 58 from epoch twelve.
+
+There's a second trap. Asia's very last changes may have reached the US, but never Europe. Europe can't send these nights again, because it doesn't know about them. So the directory also says where epoch thirteen starts, for example after position 88,116. The US looks into its own copy of the topic for everything from epoch twelve after this position, and reads those nights again from Europe.
 
 **Board:**
 
@@ -283,6 +286,7 @@ A move creates a special problem with versions. Say Asia's last change for one n
 | The guest tries again after the move | The reservation ID is calculated from the guest and the key, so the hotel and the payment provider see the same ID again |
 | A booking is forwarded to the old home | `NOT_HOME`, and the API asks the directory again |
 | A late change from the old home | Its epoch is lower, so it's ignored |
+| A region shows a change that the new home never got | It reads again every night from the old epoch after `starts_after` |
 | The same change arrives twice | Same epoch, same number: ignored |
 | Two people start the same move | `expected_epoch` is right only once |
 
