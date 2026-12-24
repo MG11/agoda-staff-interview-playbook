@@ -74,9 +74,9 @@
 <rect x="210.2" y="774.0" width="335.7" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M130.0 798H626.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="378.0" y="791.0" text-anchor="middle" font-size="14.5" fill="#17222E">13. seen: 20. And 300 other items of shop B fell too</text>
-<rect x="534.7" y="813" width="182.6" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
-<text x="626.0" y="831" text-anchor="middle" font-size="14" fill="#17222E">Stop shop B. Show its last</text>
-<text x="626.0" y="848" text-anchor="middle" font-size="14" fill="#17222E">good price with its age</text>
+<rect x="514.9" y="813" width="222.3" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
+<text x="626.0" y="831" text-anchor="middle" font-size="14" fill="#17222E">Stop shop B, show its last good</text>
+<text x="626.0" y="848" text-anchor="middle" font-size="14" fill="#17222E">price. A person looks: our parser</text>
 <rect x="667.0" y="875.0" width="189.8" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M626.0 904h34v24h-32" fill="none" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="670.0" y="897.0" font-size="14.5" fill="#17222E">14. parser repaired: read the</text>

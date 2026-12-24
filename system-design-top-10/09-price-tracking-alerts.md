@@ -31,11 +31,11 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 2,140 words to say, or 16 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 17 minutes. That leaves about 27 minutes for questions, pauses and redirection.
+**Workload check:** about 2,230 words to say, or 17 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 25 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
-**Say:** The most important question is where the prices come from. We don't own them. Some shops send a file, some have an API, and for some we read the public page. All of them limit how often we may ask. So our real limit isn't our servers, it's the shops. Second, what is a price? I'll compare what the buyer really pays: the item plus shipping and required fees, for the same product, in stock. Third, how fast must an alert be? I'll assume some minutes after we've seen the new price. Buying isn't part of this. We send the user to the shop.
+**Say:** The most important question is where the prices come from. We don't own them. Some shops send a file, some have an API, and for some we read the public page. All of them limit how often we may ask. So our real limit isn't our servers, it's the shops. Second, what is a price? I'll compare what the buyer really pays: the item plus shipping and required fees, for the same product, in stock. I'll design for one country and one currency. For a second one, the country becomes part of the product's key. Third, how fast must an alert be? I'll assume some minutes after we've seen the new price. Buying isn't part of this. We send the user to the shop.
 
 **Board:**
 
@@ -159,14 +159,16 @@ The history is one table, with one part for each month. The index for the schedu
 **Board:**
 
 ```sql
+product(product_id PK, brand, model, variant, global_no)     -- locked while we calculate its best price
 listing(listing_id PK, product_id, shop_id, url, total_minor, currency, in_stock,
         seen_at, next_check_at, check_every, state)      -- index (shop_id, next_check_at), (product_id)
 price_period(listing_id, valid_from, valid_to, total_minor, in_stock, page_ref,
         PRIMARY KEY (listing_id, valid_from))            -- one part per month
-outbox(id PK, product_id, best_minor, listing_id, seen_at, published_at)
+outbox(id PK, product_id, best_minor, listing_id, seen_at, published_at)     -- id: the event's number
 
-alert(alert_id PK, user_id, product_id, target_minor, currency, state, fall_no,
-        UNIQUE (user_id, product_id))   -- small index (product_id, target_minor) WHERE state = 'ARMED'
+alert(alert_id PK, user_id, product_id, target_minor, currency, state, fall_no, looked_at,
+        UNIQUE (user_id, product_id))
+        -- two small indexes on (product_id, target_minor): for 'ARMED', and for 'FIRED'
 message(alert_id, fall_no, listing_id, price_minor, seen_at, state, PRIMARY KEY (alert_id, fall_no))
 product_seen(product_id PK, last_event)          -- created with the first alert of a product
 ```
@@ -205,11 +207,11 @@ For this shop, the 20,000 most popular items get ten checks a day. The others sh
 
 ### B. One fall, one alert (3 min)
 
-**Say:** When the best price of a product changes, the checker looks for armed alerts with a target at or above the new price. One transaction marks them as fired and writes the messages. Each price event has a number, and I save the last number that I finished for each product. An older or equal one is skipped. The state alone isn't enough: after 479, 529 and a repeated 479, the alert would be armed again and send a second message.
+**Say:** When the best price of a product changes, the checker looks for armed alerts with a target at or above the new price. One transaction marks them as fired and writes the messages. The topic keeps the events of one product in order, and each one has a number. I save the last number that I finished for each product. An older or equal one is skipped. The state alone isn't enough: after 479, 529 and a repeated 479, the alert would be armed again and send a second message.
 
 If a price moves between 479 and 481 all day, nobody wants ten messages. So a fired alert is armed again only when the price has gone 3% above the target.
 
-There's one small gap. Maya sees 529 on the page. In this moment, the price falls to 479, and the checker runs. One second later, she saves her alert. It would sleep until the next change. So after saving, the API reads the price once more. If it's low enough now, the alert fires immediately, through the same update.
+There's one small gap. Maya sees 529 on the page. In this moment, the price falls to 479, and the checker runs. One second later, she saves her alert. It would sleep until the next change. So after saving, the API reads the price once more. If it's low enough now, it fires just this one alert. If the API dies before this second look, a small job does it a minute later.
 
 **Board:**
 
@@ -227,6 +229,7 @@ SELECT alert_id, fall_no, 5, 47900, :seen_at, 'NEW' FROM fired;
 -- fewer than 1,000 rows: this was the last block, so in the same transaction
 UPDATE product_seen SET last_event = :n WHERE product_id = 77;
 -- armed again:  state = 'FIRED' AND best price > target_minor * 1.03
+-- second look:  the same UPDATE and INSERT for one alert_id, without :n; then looked_at = now()
 ```
 
 **Decision:** The alert's state and the number of the last event prevent double messages. The queue doesn't.
@@ -237,7 +240,7 @@ UPDATE product_seen SET last_event = :n WHERE product_id = 77;
 
 Now the failure. Shop B has changed its page. Our parser takes the monthly rate, twenty dollars, for the price. That's 96% less than before. If we believed it, everyone who watches this camera would get a wrong alert. But the worker doesn't believe such a jump. It holds the price, sends nothing, and asks for a second check.
 
-The second check says twenty again. But now 300 other items of shop B have fallen in the same way. So it isn't a sale, it's our parser. We stop shop B and show its last good prices with their age. A developer repairs the parser. Then we read the saved pages again and get the right price, 519. It isn't the best one, so nobody gets a message.
+The second check says twenty again. If this were the only strange item, we'd believe it now, save it as a normal price, and send the alert two minutes late. But 300 other items of shop B have fallen in the same way. We stop shop B, show its last good prices with their age, and a person looks at a saved page. If it's a real sale, she releases the prices with one click. Here, it's our parser. A developer repairs it. Then we read the saved pages again and get the right price, 519. It isn't the best one, so nobody gets a message.
 
 **Board:** diagram 2.
 
@@ -245,11 +248,11 @@ The second check says twenty again. But now 300 other items of shop B have falle
 
 [Editable SVG](diagrams/09-sequence.svg)
 
-**Decision:** One strange price is a question. Three hundred strange prices from one shop are an answer.
+**Decision:** One strange price gets a second check. Three hundred from one shop get a person.
 
 ## 11. Scaling and hot spots [42–46 min | 4 min]
 
-**Say:** Collecting grows with the shops' limits, so it stays flat. The hot spot is one famous product. Say a million people watch the same phone, and it falls by a hundred dollars. I mark the alerts in blocks of a thousand. At 50 milliseconds per block, all of them are done in under a minute. But during that minute, other products in the same part of the topic would wait. So products with more than 10,000 alerts go to their own worker.
+**Say:** Collecting grows with the shops' limits, so it stays flat. The hot spot is one famous product. Say a million people watch the same phone, and it falls by a hundred dollars. I mark the alerts in blocks of a thousand, but only as fast as we can send them, two blocks a second. That takes more than eight minutes, and other products in the same part of the topic must not wait so long. So products with more than 10,000 alerts go to their own worker.
 
 The second hot spot is a sales day. Many prices change at midnight. Then I change the plan for the checks: popular products get all the capacity, and the quiet six million wait until the next day. Sending is the slowest part, so messages for the best discounts go first.
 
@@ -259,7 +262,7 @@ And I'd split the databases when one server reaches about half of its limit. The
 
 ## 12. Caching, events and repeats [46–50 min | 4 min]
 
-**Say:** I cache the product page data for one minute and the chart for an hour, because yesterday's prices don't change. If a price changes, I delete the entry for this product. If that message gets lost, the page is at most one minute old, and it shows the time anyway.
+**Say:** I cache the offers for one minute and the chart for an hour, because old prices rarely change. If a price changes or is repaired, I delete both entries for this product. If that message gets lost, the offers are at most one minute old, and they show their time anyway.
 
 Results can arrive late or in the wrong order. A collector may see 529 at 10:00 and get stuck, while another one sees 479 at 10:10 and is faster. So every result has the time when we saw it. An older result never replaces a newer one. It can only fill the history.
 
@@ -269,6 +272,7 @@ Results can arrive late or in the wrong order. A collector may see 529 at 10:00 
 |---|---|
 | The same check runs twice | Same price: only `seen_at` changes |
 | An old result arrives late | `seen_at` is older, so the current price stays |
+| Two price events of one product change places | They can't: one relay sends them in the order of their numbers, with the product as the key |
 | A price event is read twice, even much later | Its number isn't higher than `last_event`, so it's skipped |
 | The sender dies after sending | It sends again with the same key; a phone can replace the first message, but an email can arrive twice |
 | A user creates the same alert twice | `UNIQUE (user_id, product_id)` |
@@ -289,7 +293,7 @@ I can promise one alert for one fall. I can't promise exactly one email, because
 | A shop changes its page | Strange prices are held; the shop stops; saved pages are read again |
 | The price database is down | Results wait in the topic; pages come from the cache for a minute, then they show an error |
 | The alert checker is behind | Alerts are late; if one is older than 30 minutes, we check the price again before sending |
-| The email provider is down | A second provider takes over; messages older than 6 hours are dropped |
+| The email provider is down | A second provider takes over; after 6 hours, we send only if the price is still low; if not, the alert is armed again |
 | The scheduler dies | A second one continues; the plan is in the database |
 
 **Decision:** An old message about an old price is worse than no message.
@@ -340,7 +344,7 @@ The main trade-off is that a price can be some minutes or hours old. I accept it
 | Similar name, one detail unknown | No match; a task for a person if more than 100 people watch it |
 | Different size, set or condition | Another variant, shown separately |
 
-A match can be wrong, so it must be easy to undo. The history belongs to the listing, not to the product. If we move a listing to another product, its history moves too, and we calculate the lowest prices of both products again.
+A match can be wrong, so it must be easy to undo. The history belongs to the listing, not to the product. Moving a listing to another product is one transaction. It locks both products, moves the listing, calculates the best price of both again, and writes a price event for each. Without these events, somebody who waits for this product would never hear that a cheap offer has joined it.
 
 **Trade-off and limits:** Being strict means that small shops without good data appear less often. We can show them which field is missing. Many will add it, because they want the visitors.
 
@@ -350,14 +354,15 @@ A match can be wrong, so it must be easy to undo. The history belongs to the lis
 
 **If asked:** "One million users watch the same phone, and the price falls at midnight. What happens in the next ten minutes?"
 
-**Answer to speak:** The event is one message, but the work is a million rows. I mark the alerts in blocks of a thousand, so no transaction is long. That takes about fifty seconds. Sending is slower. If the push provider takes 2,000 messages a second, we need more than eight minutes. So the last user hears about it after nine minutes. That raises a question of fairness, and a practical one: is the offer still there? A shop may have only 500 phones for this price. So before each block, I look at the current price. If it has gone up or the phone is sold out, I stop, cancel the messages that are still waiting, and arm their alerts again.
+**Answer to speak:** The event is one message, but the work is a million rows. I mark the alerts in blocks of a thousand, so no transaction is long. And I mark only as fast as we can send. If the push provider takes 2,000 messages a second, that's two blocks a second. Faster would only fill a queue and overload the database. So the last user hears about it after more than eight minutes. That raises a question of fairness, and a practical one: is the offer still there? A shop may have only 500 phones for this price. So before each block, I look at the current price. If it has gone up or the phone is sold out, I stop. The other alerts were never touched, so they're still armed.
 
 **Deeper explanation:**
 
-| Step | Calculation | Time |
+| Step | Calculation | Result |
 |---|---|---|
-| Mark and write messages | 1,000 blocks × 50 ms | 50 s |
-| Send at 2,000 a second | 1M ÷ 2,000 | 500 s |
+| Until the last push message | 1M ÷ 2,000 a second | 500 s |
+| Row writes during that time | 2,000 × 3 | 6,000/s for this one product |
+| If I marked all of them in 50 seconds | 20,000 × 3 | 60,000/s: too much for one database |
 | Email for those without the app | 100,000 at 1,000 a second | 100 s, in parallel |
 
 There's a second wave. If 10% of these people open the link within a minute, that's 1,700 page views a second for one product. The answer is the same for all, so it comes from the cache. Only one request goes to the database when the entry is missing, and the others wait for it.
@@ -412,15 +417,14 @@ For hotels that we sell ourselves, I don't check at all. The changes topic from 
 
 **If asked:** "The page says 'lowest price in 90 days'. You only store changes. How do you calculate that correctly?"
 
-**Answer to speak:** The trap is a price that started before the period. Say the camera cost 450 dollars from August until the middle of October, and 529 since then. Today is the 25th of December. The 90 days begin on the 26th of September. If I only read the changes inside this period, I find 529, and the page says "lowest price: 529". That's wrong, because it was 450 on the first day of the period. So each row has a start and an end, and I look for all rows that overlap with the period. For speed, a job calculates the lowest price for each product and day at night. The page reads 90 small rows and adds today.
+**Answer to speak:** The trap is a price that started before the period. Say the camera cost 450 dollars from August until the middle of October, and 529 since then. Today is the 25th of December. The 90 days begin on the 26th of September. If I only read the changes inside this period, I find 529, and the page says "lowest price: 529". That's wrong, because it was 450 on the first day of the period. So each row has a start and an end, and I look for all rows that overlap with the period. For speed, a job calculates the lowest price for each product and day at night. The page reads 90 small rows and adds today. I count whole days, so the page says "since 26 September".
 
 **Deeper explanation:**
 
 ```sql
 SELECT min(total_minor) FROM price_period
  WHERE listing_id = 5 AND in_stock
-   AND valid_from < now()
-   AND coalesce(valid_to, 'infinity') > now() - interval '90 days';
+   AND coalesce(valid_to, 'infinity') > current_date - 90;   -- from midnight, 26 September
 ```
 
 Two more details:
@@ -459,4 +463,4 @@ If more than 2% of the clicks for one shop report a different price, its alerts 
 - **Already in this playbook:** [the older answer on price tracking](../individual-solutions/round2/07-price-tracking-comparison.md) and [Part D of the pricing chapter](../04-round2-pricing-and-tracking.md#part-d--price-tracking-and-comparison). This answer keeps their ten million listings, the two alert states, and the rule that a price must rise again before an alert is armed. They check every listing once an hour, which gives 240 million checks a day. Here, popularity decides, and only changes are stored.
 - **Books:** Alex Xu, *System Design Interview*, Volume 1, chapter 10, also says that a notification can't be delivered exactly once, and removes repeats by an event ID.
 - **Checked while writing (25 December 2026):** [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309), the standard for robots files, for the three rules in follow-up 3.
-- **My own reasoning:** the value of a check, stopping a shop after many strange prices, the second look after saving an alert, the numbers and the follow-up answers. None of it describes Agoda's real system.
+- **My own reasoning:** the value of a check, stopping a shop after many strange prices, the second look after saving an alert, the number of the last event, the numbers and the follow-up answers. None of it describes Agoda's real system.
