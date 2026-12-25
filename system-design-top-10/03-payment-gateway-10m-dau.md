@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,870 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 30 minutes for questions, pauses and redirection.
+**Workload check:** about 1,950 words to say, or 15 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 18 minutes. That leaves about 27 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -93,7 +93,7 @@ Storage grows by about 50 GB a day. The most interesting number is the last one.
 | Calls open at once | × 1 s; × 5 s when slow | 2,320; 11,600 | A cap per provider |
 | Rows written | 1,160 × 22 | 25,500/s | 8 shards, about 3,200/s each |
 | Storage | 10M × 5 KB × 365 | 50 GB a day; 18 TB a year; 55 TB with 3 copies | Monthly partitions |
-| Network | in: 1,160 × 5 KB; out: 5,790 × 2 KB | 5.8 MB/s (46 Mbit/s); 11.6 MB/s (93 Mbit/s) | Not a concern |
+| Network | in: 1,160 × 2 × 5 KB; out: 5,790 × 2 KB | 11.6 MB/s each (93 Mbit/s) | Not a concern |
 | Unclear results | 10M × 0.1% | 10,000 a day | Automatic recovery |
 
 **Decision:** A few database shards are enough. The effort goes into recovery and into protecting ourselves from slow providers.
@@ -118,7 +118,7 @@ Money facts only move forward. A captured payment can't become "failed" later; i
 
 ## 6. APIs [16–20 min | 4 min]
 
-**Say:** Every call that can move money needs an idempotency key. The payment ID is calculated from the caller and that key, so the same request always gets the same ID, whichever server handles it. Capture and refund have their own keys, because a booking can be refunded twice in two parts. If we don't know the result, we return 202 and the client reads the status or waits for our event. The card number never appears in this API.
+**Say:** Every call that can move money needs an idempotency key. The payment ID is calculated from the caller and that key, so the same request always gets the same ID, whichever server handles it. Capture, void and refund have their own keys, because a booking can be refunded twice in two parts. If we don't know the result, we return 202 and the client reads the status or waits for our event. The card number never appears in this API.
 
 **Board:**
 
@@ -135,6 +135,9 @@ POST /v1/payments/p3_8f2c/captures   Idempotency-Key: bk_77-cap-1
 {"amount_minor":1200000}
 202 {"status":"PROCESSING"}
 
+POST /v1/payments/p3_8f2c/void       Idempotency-Key: bk_77-void-1
+202 {"status":"PROCESSING"}      409 {"code":"CAPTURE_STARTED"}, and a capture gets 409 VOID_STARTED
+
 POST /v1/payments/p3_8f2c/refunds    Idempotency-Key: bk_77-ref-1
 {"amount_minor":400000,"reason":"ONE_NIGHT_CANCELLED"}
 
@@ -144,22 +147,24 @@ POST /v1/provider-events/stripe      signed by the provider
 200                                  as soon as the event is saved; it is applied afterwards
 ```
 
-Key errors: `400` missing key, `422` same key with a different body, `409` first request still running. If the bank asks the customer for more proof, the answer contains `next_action`.
+Key errors: `400` missing key, `422` same key with a different body, `409` first request still running, or this order already has an open payment under another key. If the bank asks the customer for more proof, the answer contains `next_action`.
 
 **Decision:** The caller's key gives one payment. Our operation ID gives one effect at the provider.
 
 ## 7. Database [20–24 min | 4 min]
 
-**Say:** I'd use PostgreSQL. A payment change, its ledger entries and its outgoing message must be saved together or not at all, and that's a transaction. I'd start with eight shards. The shard is chosen by the caller and its key, and the shard number is part of the payment ID. So a retry always lands on the same shard, where a unique rule catches it. Provider events find their shard the same way: every request we send carries the payment ID and the operation ID as metadata, and the event brings them back. The limits on captures and refunds are database checks, and we reserve the amount before we call the provider. So two refunds at the same moment can't both use the last hundred baht.
+**Say:** I'd use PostgreSQL. A payment change, its ledger entries and its outgoing message must be saved together or not at all, and that's a transaction. I'd start with eight shards. The shard is chosen by the caller and its order reference, and the shard number is part of the payment ID. So a retry always lands on the same shard, where a unique rule catches it. A second rule allows only one open payment per order. So even a retry with a new key can't start a second charge. Provider events find their shard the same way: every request we send carries the payment ID and the operation ID as metadata, and the event brings them back. The limits on captures and refunds are database checks, and we reserve the amount before we call the provider. So two refunds at the same moment can't both use the last hundred baht. If a call clearly fails, the same transaction gives the amount back. And a capture and a void exclude each other: while one of them is open, the other one is refused.
 
 **Board:**
 
 ```sql
 payment(payment_id PK, caller_id, order_ref, currency, status, provider,
         authorized_minor, captured_minor, capture_pending_minor,
-        refunded_minor, refund_pending_minor, auth_expires_at, version,
+        refunded_minor, refund_pending_minor, void_pending, auth_expires_at, version,
+        UNIQUE (caller_id, order_ref) WHERE status NOT IN ('DECLINED','VOIDED','EXPIRED'),
         CHECK (captured_minor + capture_pending_minor <= authorized_minor),
-        CHECK (refunded_minor + refund_pending_minor <= captured_minor))
+        CHECK (refunded_minor + refund_pending_minor <= captured_minor),
+        CHECK (NOT void_pending OR captured_minor + capture_pending_minor = 0))
 idempotency(caller_id, idem_key, request_hash, payment_id, response,
         PRIMARY KEY (caller_id, idem_key))
 operation(op_id PK, payment_id, type, amount_minor, provider, provider_ref,
@@ -171,7 +176,7 @@ provider_event(provider, event_id, payment_id, payload, processed_at,
 outbox(id PK, payment_id, type, payload, published_at)
 ```
 
-`payment_id = shard number + hash(caller_id, idem_key)`; `op_id = hash(caller_id, idem_key, attempt number)`, using the key of that pay, capture or refund call.
+`shard = hash(caller_id, order_ref) mod 8`; `payment_id = shard + hash(caller_id, idem_key)`. For a payment, `op_id = hash(caller_id, order_ref, attempt number)`; for a capture, void or refund, it uses the key of that call. A deposit and the rest are two order references.
 
 **Decision:** IDs are calculated, not random, so a retry after a crash sends the provider the same key as before.
 
@@ -219,7 +224,7 @@ While an operation is unknown, we never try the second provider. It doesn't know
 
 **Say:** Reconciliation finds what everything else missed. It compares three records. First, our ledger with the provider's report, line by line, matched on our operation ID, amount and currency. Second, the provider's report with the bank. The provider pays us one net amount per day, so here I compare the batch total after fees with one line on the bank statement.
 
-Each difference becomes a record with a type, an owner and an age. Some fix themselves. If the provider shows a capture that we marked unknown, we apply it through the same rule as a webhook. Others need a person. One warning: a payment made just before midnight may be in tomorrow's file. So I wait for two files before I call it missing.
+Each difference becomes a record with a type, an owner and an age. Some fix themselves. If the provider shows a capture that we marked unknown, we apply it through the same rule as a webhook. Others need a person. The other direction needs patience. If we have a payment that isn't in the provider's file, it may be in tomorrow's, because it was made just before midnight. So I wait for two files before I call it missing.
 
 **Board:**
 
@@ -268,6 +273,8 @@ Our events go through the outbox, at least once. Provider events come in at leas
 | Repeat | What makes it harmless |
 |---|---|
 | The caller retries | `PRIMARY KEY (caller_id, idem_key)` returns the stored response |
+| The caller retries with a new key | One open payment per order, so it gets the first one back |
+| Capture and void at the same moment | Both change the payment's row first; the second one sees the first and gets `409` |
 | We resend to the provider | Same `op_id`, so the provider runs it only once |
 | The provider's event comes twice | `PRIMARY KEY (provider, event_id)` |
 | The event and the settler both report success | `UPDATE … WHERE state IN ('PENDING','UNKNOWN')` changes a row only once |
@@ -294,7 +301,7 @@ I'd watch six signals. The approval rate per provider, card type and country, be
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** One payment has one home shard in one region, and its changes are strictly ordered. I don't let two regions write the same payment. Inside the region, a commit waits for a second zone, so losing a zone loses nothing. Across regions, the copy is a second or two behind. If the region is lost, those last seconds are missing from our side but not from the provider's. So after the switch we ask the providers for every operation of the last 15 minutes and fill the gap before we retry anything.
+**Say:** One payment has one home shard in one region, and its changes are strictly ordered. I don't let two regions write the same payment. Inside the region, a commit waits for a second zone, so losing a zone loses nothing. Across regions, the copy is a second or two behind. If the region is lost, those last seconds are missing from our side but not from the provider's. So after the switch we ask the providers for every operation of the last 15 minutes and fill the gap before our settler sends anything again.
 
 **Board:**
 
@@ -350,10 +357,11 @@ receive(event):
   INSERT provider_event(provider, event_id, payment_id, payload)   -- repeat: return 200, stop
   return 200                                           -- fast; the work happens next
 process(event), in one transaction on that shard:
-  UPDATE operation SET state = 'SUCCEEDED', provider_ref = :ref
+  UPDATE operation SET state = :s, provider_ref = :ref   -- SUCCEEDED or FAILED, from the event's type
    WHERE op_id = :op AND state IN ('PENDING','UNKNOWN')
-  if 1 row changed: update the payment amounts, add ledger entries, add an outbox row
-  UPDATE provider_event SET processed_at = now()       -- also when 0 rows changed
+  1 row, SUCCEEDED: pending amount -> done, add ledger entries, add an outbox row
+  1 row, FAILED:    give the pending amount back, add an outbox row, no ledger entry
+  UPDATE provider_event SET processed_at = now()       -- also for 0 rows and for other types
 ```
 
 Stripe's documentation says that order isn't guaranteed, that duplicates happen, and that failed deliveries are retried for up to three days. If we were down for longer, the settler and the daily report still find everything.
@@ -366,7 +374,7 @@ Stripe's documentation says that order isn't guaranteed, that duplicates happen,
 
 **If asked:** "Reconciliation says the provider captured 12,000 baht that you don't have. Walk me through it."
 
-**Answer to speak:** First I check whether it's only a matter of time. If the capture happened close to midnight, it may simply be in the other day's file, so I wait for the next one. If it's still there, I look for our operation. Usually I find it in the UNKNOWN state: the reply and the event were both lost. Then the fix is automatic. We apply the capture through the same rule as a normal event, the ledger gets its entries, and the booking service is told. If there's no operation at all, that's serious. Somebody charged through our account outside this system. I'd stop, open a case and involve Finance and Security, not write an entry to make the numbers match.
+**Answer to speak:** If the provider shows a capture, I believe it at once. I look for our operation. Usually I find it in the UNKNOWN state: the reply and the event were both lost. Then the fix is automatic. We apply the capture through the same rule as a normal event, the ledger gets its entries, and the booking service is told. If there's no operation at all, that's serious. Somebody charged through our account outside this system. I'd stop, open a case and involve Finance and Security, not write an entry to make the numbers match. The opposite case needs patience. If we have a capture and the file doesn't, it may be in tomorrow's file, so I wait for one more.
 
 **Deeper explanation:** What the ledger looks like for this payment:
 
@@ -402,7 +410,7 @@ For a stay that is three months away, don't reserve money at all. Save the card 
 
 **If asked:** "Your main region dies at peak with two thousand payments in progress. What happens to them?"
 
-**Answer to speak:** Some of them were charged, and the new region may not know it yet. The copy is one or two seconds behind. So the order of steps matters. First, we make sure the old region can't write any more. Then we promote the copy, ask each provider for everything from the last 15 minutes, and fill in what's missing. Callers may retry before we finish, and that's safe, because the operation ID is calculated from the caller's key. Even if the new region has never seen the payment, it sends the provider the same key, so the provider can't charge again.
+**Answer to speak:** Some of them were charged, and the new region may not know it yet. The copy is one or two seconds behind. So the order of steps matters. First, we make sure the old region can't write any more. Then we promote the copy, ask each provider for everything from the last 15 minutes, and fill in what's missing. Callers may retry before we finish, and that's safe, because the operation ID is calculated from the order. Even if the new region has never seen the payment, it sends the same provider the same key, so the provider can't charge again. If I'm not sure which provider had it, the caller hears "processing" until the comparison is done.
 
 **Deeper explanation:**
 
@@ -414,7 +422,7 @@ For a stay that is three months away, don't reserve money at all. Save the card 
 
 At peak, two seconds of lag is about 2,300 payments and 4,600 operations. The comparison takes minutes, not hours.
 
-**Trade-off and limits:** It depends on sending the retry to the **same provider** with the same key. So the routing choice must be repeatable: it's calculated from the payment and the version of the routing rules, not picked at random. If the rules changed just before the failure, a repeat could go to the wrong provider. For the first hour, any request created before the switch is therefore looked up at both providers first.
+**Trade-off and limits:** It depends on sending the retry to the **same provider** with the same key. So the routing choice must be repeatable: it's calculated from the payment and the version of the routing rules, not picked at random. If the rules or a breaker changed in the last minutes before the failure, a repeat could go to the wrong provider. Then I look up the order at both. An empty answer isn't proof, because the first request may still be on its way. So this caller gets `202`, and we continue after step 3.
 
 **Likely cross-question:** "Why not copy synchronously to the second region?" It would make the RPO zero, but every commit would wait for another region. With a second region a few milliseconds away, I'd do it. Across an ocean, I wouldn't.
 
@@ -434,7 +442,7 @@ At peak, two seconds of lag is about 2,300 payments and 4,600 operations. The co
 | Report lines a day | 20M | 200M | 64 workers at 10,000 lines/s: about 5 minutes |
 | Unclear results a day | 10,000 | 100,000 | The settler scales with shards; people see only what's older than 24 hours |
 
-Adding shards: new payments use the new layout, and old ones stay where they are, because the shard number is in the ID. One trap is a retry that arrives just after the change. It would be sent to a different shard, where the unique rule can't see the first request. So for 48 hours, look for the caller's key in the old shard before creating a payment. And during the change itself, new payments wait some seconds until all requests with the old layout are finished. Otherwise, the look could miss a payment that isn't saved yet. The operation ID doesn't include the shard, so even a mistake here sends the provider the same key.
+Adding shards: new payments use the new layout, and old ones stay where they are, because the shard number is in the ID. One trap is a retry that arrives after the change. It would be sent to a different shard, where the unique rule can't see the first request. So before creating a payment, I also look for its order reference in the old shard. That's one cheap read, and I'd never switch it off: the provider forgets our keys after some time, but a caller can still retry. And during the change itself, new payments wait some seconds until all requests with the old layout are finished. Otherwise, the look could miss a payment that isn't saved yet. The operation ID doesn't include the shard, so even a mistake here sends the provider the same key.
 
 **Trade-off and limits:** Balances are up to one minute old. That's fine for reports. For a decision such as "may we pay this out?", read the entries of that one account directly.
 
@@ -445,4 +453,5 @@ Adding shards: new payments use the new layout, and old ones stay where they are
 - **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorized browser session. Details and limits are in the [evidence ledger](evidence.md#3-payment-gateway-for-10-million-daily-users).
 - **Already in this playbook:** [the longer payments chapter](../08-round3-payments-and-orchestration.md) and [the gateway walkthrough](../individual-solutions/round3/05-payment-gateway-10m-dau.md). This answer keeps their rules for money states and retry keys. The walkthrough assumes three payment attempts per user per day; this answer assumes one, like the chapter. Say which one you use.
 - **Checked while writing (23 December 2026):** Stripe's pages on [idempotent requests](https://docs.stripe.com/api/idempotent_requests), [low-level errors](https://docs.stripe.com/error-low-level), [webhooks](https://docs.stripe.com/webhooks) and [authorization holds](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method). They support the 24-hour key rule, treating a `500` as unknown, the stored `500` that a repeated key returns, unordered and repeated events, and the seven-day window. The [capture](https://docs.stripe.com/api/payment_intents/capture) and [metadata](https://docs.stripe.com/api/metadata) pages (24 December 2026) show that a request can carry our own IDs. Other providers differ, so check the contract.
+- **Tested on PostgreSQL 17:** four parallel calls with one key, three keys for one order, a capture that is reported four times, a failed capture that is told twice, a capture against a void, and parallel refunds. I also simulated 100,000 payments that were lost with a region. When every fifth caller retried with a new key, about 20% were charged twice as long as the provider's key came from the caller. With the key from the order, and "processing" when we aren't sure, none was.
 - **My own reasoning:** the calculated IDs, the settler, the recovery order after losing a region, the numbers and the follow-up answers. None of it describes Agoda's real system.

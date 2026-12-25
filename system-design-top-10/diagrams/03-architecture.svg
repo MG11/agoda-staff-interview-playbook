@@ -120,9 +120,10 @@
 <rect x="718.5" y="290.5" width="62.9" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="750.0" y="304.7" text-anchor="middle">provider</text>
 <text x="750.0" y="322.7" text-anchor="middle">A</text>
-<rect x="970.6" y="290.5" width="74.7" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
-<text x="1008.0" y="304.7" text-anchor="middle">authorize,</text>
-<text x="1008.0" y="322.7" text-anchor="middle">capture</text>
+<rect x="970.6" y="272.5" width="74.7" height="55.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="1008.0" y="286.7" text-anchor="middle">authorize,</text>
+<text x="1008.0" y="304.7" text-anchor="middle">capture,</text>
+<text x="1008.0" y="322.7" text-anchor="middle">void</text>
 <rect x="1239.2" y="290.5" width="53.6" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="1266.0" y="304.7" text-anchor="middle">daily</text>
 <text x="1266.0" y="322.7" text-anchor="middle">payout</text>
