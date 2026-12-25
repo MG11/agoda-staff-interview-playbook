@@ -70,8 +70,9 @@
 </g>
 <g id="con">
 <rect x="1052" y="440" width="170" height="80" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
-<text x="1137.0" y="476.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Supplier link</text>
-<text x="1137.0" y="495.1" text-anchor="middle" font-size="15" fill="#46535F">one pool / supplier</text>
+<text x="1137.0" y="466.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Supplier link</text>
+<text x="1137.0" y="485.6" text-anchor="middle" font-size="15" fill="#46535F">one pool / supplier,</text>
+<text x="1137.0" y="504.6" text-anchor="middle" font-size="15" fill="#46535F">saves before a call</text>
 </g>
 <g id="ntf">
 <rect x="1052" y="610" width="170" height="80" rx="9" fill="#E7F0FD" stroke="#2F6DB5" stroke-width="2"/>
@@ -117,9 +118,9 @@
 <rect x="993.0" y="396.5" width="62.1" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="1024.0" y="410.7" text-anchor="middle">confirm,</text>
 <text x="1024.0" y="428.7" text-anchor="middle">cancel</text>
-<rect x="950.6" y="541.5" width="74.7" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
-<text x="988.0" y="555.7" text-anchor="middle">order</text>
-<text x="988.0" y="573.7" text-anchor="middle">confirmed</text>
+<rect x="942.6" y="541.5" width="90.8" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="988.0" y="555.7" text-anchor="middle">news for the</text>
+<text x="988.0" y="573.7" text-anchor="middle">customer</text>
 <rect x="1238.8" y="288.5" width="54.5" height="19.0" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="1266.0" y="302.7" text-anchor="middle">charge</text>
 <rect x="1227.4" y="437.5" width="77.3" height="37.0" fill="#FFFFFF" fill-opacity="0.94"/>
