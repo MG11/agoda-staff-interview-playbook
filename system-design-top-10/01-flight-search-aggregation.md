@@ -32,7 +32,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,880 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 15 minutes. That leaves about 31 minutes for questions, pauses and redirection.
+**Workload check:** about 1,940 words to say, or 15 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 29 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -79,9 +79,9 @@
 
 ## 4. Capacity [08–13 min | 5 min]
 
-**Say:** Traffic from users is small. The fan-out is the real load. If every search called 200 suppliers we'd send 116,000 calls a second, and no supplier would accept that. Two things cut it. About 70% of searches can reuse a result that someone else just created. For the rest, a planner picks about 40 useful suppliers. That leaves roughly 7,000 calls a second. Each call waits about a second and a half, so about 10,000 are open at once, which is why the connectors use asynchronous I/O. One result set is about 1 MB, so I store it once per distinct search and let travelers share it.
+**Say:** Traffic from users is small. The fan-out is the real load. If every search called 200 suppliers we'd send 116,000 calls a second, and no supplier would accept that. Two things cut it. About 70% of searches can reuse a result that someone else just created. For the rest, a planner picks about 40 useful suppliers. That leaves roughly 7,000 calls a second. Each call waits about a second and a half, so about 10,000 are open at once. One percent of the calls take minutes, and those add another 8,000. That's why the connectors use asynchronous I/O. One result set is about 1 MB, so I store it once per distinct search and let travelers share it.
 
-**Board:** 5 million searches a day, 10× peak, 3 page reads per search, 1.5 s and 50 KB per supplier call, 200 KB sent to the browser per search, streams open for 5 minutes, 2,000 offers of 500 bytes per result set.
+**Board:** 5 million searches a day, 10× peak, 3 page reads per search, 1.5 s and 50 KB per supplier call, 1% of the calls late by 2 minutes, 200 KB sent to the browser per search, streams open for 5 minutes, 2,000 offers of 500 bytes per result set.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
@@ -89,7 +89,7 @@
 | Page reads | 15M ÷ 86,400 | 174/s; peak 1,740/s | Serve from memory |
 | Fan-out, naive | 580 × 200 | 116,000 calls/s | Rejected |
 | Fan-out, planned | 580 × 30% × 40 | 6,960 calls/s | Reuse and a planner |
-| Calls open at once | 6,960/s × 1.5 s | ≈ 10,400 | Async connectors |
+| Calls open at once | 6,960/s × 1.5 s; late ones: 6,960/s × 1% × 120 s | 10,400 + 8,400 = 18,800 | Async connectors |
 | Network | in: 6,960 × 50 KB; out: 580 × 200 KB | 348 MB/s (2.8 Gbit/s) in; 116 MB/s (0.9 Gbit/s) out | Drop raw payloads early |
 | One hour of results | 580 × 30% × 3,600 × 1 MB | 626 GB; 1.9 TB with 3 copies | A store with expiry |
 | Open streams | 580/s × 300 s | 174,000 | A separate streaming tier |
@@ -116,7 +116,7 @@
 
 ## 6. APIs [16–20 min | 4 min]
 
-**Say:** Creating a search returns an ID straight away, and a repeated click with the same key returns the same search. Updates use Server-Sent Events, because they only flow one way and the browser reconnects by itself, sending the last ID it saw. The results call returns a page fixed at one change number, so paging doesn't jump while offers arrive. For booking, the client sends an offer ID, never a price. We ask the supplier again, and a changed price needs the traveler's consent. A search that belongs to someone else returns 404.
+**Say:** Creating a search returns an ID straight away, and a repeated click with the same key returns the same search. Updates use Server-Sent Events, because they only flow one way and the browser reconnects by itself, sending the last ID it saw. The results call saves the sorted list of offers for one change number, so paging doesn't jump while offers arrive. For booking, the client sends an offer ID, never a price. We ask the supplier again, and a changed price needs the traveler's consent. A search that belongs to someone else returns 404.
 
 **Board:**
 
@@ -131,7 +131,7 @@ GET /v1/flight-searches/fs_81/events?run=r_12     Last-Event-ID: 3:417
 id: 3:418
 event: offers
 data: {"upsert":[{"group":"g_9","version":4,"total_minor":1070000,"currency":"THB",
-       "supplier":"remote","priced_at":"2026-12-23T09:03:10Z"}],"answered":39,
+       "supplier":"remote","priced_at":"2026-12-23T09:03:10Z"}],"remove":[],"answered":39,
        "missing":[{"supplier":"s_7","reason":"TIMEOUT"}]}
 
 GET /v1/flight-searches/fs_81/results?sort=price&limit=50&cursor=...
@@ -161,12 +161,13 @@ search_session(search_id PK, run_id FK, owner_id, idem_key, created_at)
   UNIQUE (owner_id, idem_key)
 outbox(id PK, run_id, payload, published_at)     -- index on unpublished rows
 
--- Wide-column store, TTL 1 hour, partition key = run_id
+-- Wide-column store, partition key = run_id; every row expires together with its run
 run_state((run_id), kind, item_key, version, body)
-  HEAD      epoch, seq, which suppliers answered or failed
-  SUPPLIER  last applied attempt, per supplier
+  HEAD      epoch, seq, expires_at, which suppliers answered or failed
+  SUPPLIER  when its last applied call started, and which groups it is in
   GROUP     winner and alternatives, per offer group
   CHANGE    seq -> which groups changed
+  LIST      seq and sort order -> group IDs, for paging
 ```
 
 One table and one partition per run, because a conditional batch in Cassandra must stay in one partition of one table. DynamoDB transactions are the alternative.
@@ -181,7 +182,7 @@ The relay publishes one task per chosen supplier. Each supplier has its own queu
 
 When the answer arrives, the connector converts it to our format and appends it to the answers topic. Only then does it acknowledge the task. The topic is keyed by run, so one aggregator handles all answers for a run in order. It removes duplicates, picks winners and writes the result store in one conditional batch. Then it refreshes the hot page in Redis and sends a small wake-up.
 
-The results gateway holds the open streams. On a wake-up it reads what changed and pushes it. It owns the socket and nothing else.
+The results gateway holds the open streams. On a wake-up it reads what changed and pushes it. A wake-up can get lost, so the gateway also checks each of its runs every ten seconds. It owns the socket and nothing else.
 
 **Board:** diagram 1.
 
@@ -195,7 +196,7 @@ The results gateway holds the open streams. On a wake-up it reads what changed a
 
 ### A. Removing duplicates while answers still arrive (3 min)
 
-**Say:** Each supplier answer is applied as one unit. If the supplier marker shows this attempt was already applied, I skip it. Otherwise I place every offer in its group. The group key is the flight segments in order, plus cabin, baggage, change and refund rules, passengers and currency. Inside a group I keep every supplier's offer and pick the lowest total. Ties use a fixed supplier order, so the result doesn't depend on who answered first. Then one conditional batch writes the groups, the marker and the next change number, but only if the epoch and number are still what I read. If an old aggregator wakes up after a pause, its write fails. Because I keep the alternatives, a withdrawn offer falls back to the next cheapest.
+**Say:** Each supplier answer is applied as one unit, and it replaces everything this supplier said before. If this answer is already in, or one from a later call, I skip it and only repeat the wake-up. Otherwise I place every offer in its group. The group key is the flight segments in order, plus cabin, baggage, change and refund rules, passengers and currency. Inside a group I keep every supplier's offer and pick the lowest total. Ties use a fixed supplier order, so the result doesn't depend on who answered first. Then one conditional batch writes the groups, the marker and the next change number, but only if the epoch and number are still what I read. If an old aggregator wakes up after a pause, its write fails. Because I keep the alternatives, a withdrawn offer falls back to the next cheapest.
 
 **Board:**
 
@@ -215,9 +216,9 @@ The results gateway holds the open streams. On a wake-up it reads what changed a
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** I'll trace one search. The API commits the session, run and outbox together and returns the ID. The browser opens the stream. The relay publishes forty tasks. A connector gets fifty offers, saves them in the topic, then acknowledges the task. If it crashes before the acknowledgement, the task comes back, and the worst case is one repeated search call. The aggregator applies the answer as change 417, and the browser sees a cheaper fare.
+**Say:** I'll trace one search. The API commits the session, run and outbox together and returns the ID. The browser opens the stream. The relay publishes forty tasks. A connector gets fifty offers, saves them in the topic, then acknowledges the task. If it crashes before the acknowledgement, the task comes back, and we pay for the search call again. The aggregator applies the answer as change 417, and the browser sees a cheaper fare.
 
-Now the failure. The gateway pod dies. A late supplier adds change 418 while nobody is connected, and it's stored anyway. The browser reconnects to another pod and sends 3:417. The new pod reads the changes after 417, sends the latest version of each changed offer, and continues live. If the epoch is different or the run has expired, it sends a reset with a full snapshot instead of guessing.
+Now the failure. The gateway pod dies. A late supplier adds change 418 while nobody is connected, and it's stored anyway. The browser reconnects to another pod and sends 3:417. The new pod reads the changes after 417, sends the latest version of each changed offer, and continues live. If the epoch is different, it sends a reset with a full snapshot instead of guessing. If the run has expired, the page offers a new search.
 
 **Board:** diagram 2.
 
@@ -231,7 +232,7 @@ Now the failure. The gateway pod dies. A late supplier adds change 418 while nob
 
 **Say:** The API, connectors and gateways hold no state, so I add pods. Answers are partitioned by run, which spreads evenly. The hot case is a popular route before a holiday. A thousand travelers asking the same question join one run, so supplier calls don't grow, and the gateways serve one shared page.
 
-The first bottleneck is supplier limits, not our hardware. We need about 21 connector pods at 500 open calls each. I'd run 33, so that losing one of three zones still leaves 22. But more pods don't help if a supplier allows only 50 calls a second. So the planner ranks suppliers by how often they win, how fast they are and what they cost. It calls a second wave only when the first one is weak.
+The first bottleneck is supplier limits, not our hardware. With 18,800 open calls, we need 38 connector pods at 500 each. I'd run 57, so that losing one of three zones still leaves 38. But more pods don't help if a supplier allows only 50 calls a second. So the planner ranks suppliers by how often they win, how fast they are and what they cost. It calls a second wave only when the first one is weak.
 
 Streams scale separately: 174,000 streams at 20,000 per pod is 9 pods, or 15 with room to lose a zone. I'd scale that tier on connections, not CPU. The events URL contains the run ID, so the load balancer can send all streams of one run to the same pod. That's only a preference: any pod can serve any run.
 
@@ -241,15 +242,16 @@ Streams scale separately: 174,000 streams at 20,000 per pod is 9 pods, or 15 wit
 
 **Say:** Reuse comes from the shared run. A run can be joined for its first 30 minutes and ends after an hour, so no price is ever older than an hour. The first traveler gets the full hour. Someone who joins at the last moment gets 30 minutes. The response says when the results end, and then the page offers a new search. Close to departure I'd shorten the join window, because fares move faster. Redis holds only the hot first page and the wake-up channel.
 
-Tasks use a queue that acknowledges one message at a time, such as SQS or RabbitMQ. Tasks are independent and take from 300 milliseconds to minutes, so in a Kafka partition a fast task would wait behind a slow one. Answers do use Kafka, because I want order within a run and the ability to replay. Every hop delivers at least once, so I design for repeats.
+Tasks use a queue that acknowledges one message at a time, such as SQS or RabbitMQ. Tasks are independent and take from 300 milliseconds to minutes. Kafka remembers only one position per partition, so one slow task would hold back all the finished ones behind it. Answers do use Kafka, because I want order within a run and the ability to replay. Every hop delivers at least once, so I design for repeats.
 
 **Board:**
 
 | Hop | What makes a repeat harmless |
 |---|---|
 | Browser retries the search | `UNIQUE (owner_id, idem_key)` returns the first search |
-| Relay publishes a task twice | Same task ID and attempt, so the second answer is skipped; at worst, one extra call |
-| An answer is delivered twice | The supplier marker holds the last applied attempt |
+| Relay publishes a task twice | The answer of the later call replaces the first one; it costs an extra call |
+| An answer is delivered twice | The supplier marker knows it, so only the wake-up is repeated |
+| A wake-up is lost | The gateway checks its runs every 10 s anyway |
 | An event is sent twice | The browser ignores an offer version it already has |
 
 **Decision:** At-least-once delivery with fixed identities. I don't claim exactly-once delivery.
@@ -265,8 +267,8 @@ To know it's healthy, I'd watch four numbers: time to the first useful page, how
 | Failure | What the traveler sees | Recovery |
 |---|---|---|
 | A supplier is slow or broken | A partial page that names it as missing | The breaker opens, then test calls close it |
-| A connector dies mid-call | Nothing | The task returns after its visibility timeout; we may pay for one extra call |
-| Redis is down for minutes | Slightly slower pages | Gateways read the result store and check for changes every 2 s |
+| A connector dies mid-call | Nothing | The task returns after its visibility timeout; we may pay for the call again |
+| Redis is down for minutes | Slightly slower pages | Gateways read the result store and check for changes every 2 s instead of 10 |
 | The answers topic is down | Stored results only | Connectors stop taking tasks; expired tasks are dropped and shown as missing |
 
 **Decision:** Each failure costs speed or completeness. None of them shows a wrong fare as current.
@@ -280,7 +282,7 @@ To know it's healthy, I'd watch four numbers: time to the first useful page, how
 | Data | Copies | RPO | RTO |
 |---|---|---|---|
 | Sessions and runs | Synchronous standby in a second zone | 0 for a zone loss | 1–2 min |
-| Results and answers | 3 copies across zones | 0 for a zone loss | None; it keeps serving |
+| Results and answers | 3 copies across zones, and a write counts only when at least 2 have it | 0 for a zone loss | None; it keeps serving |
 | Redis | 1 replica | Not needed; rebuilt from the store | Slower until warm |
 | A whole region | None | The open searches are lost | Traffic moves; travelers search again |
 
@@ -306,20 +308,23 @@ The main trade-off is complexity. With twenty fast suppliers, I'd start with one
 
 **If asked:** "The pod holding the stream dies. How does the traveler continue without losing or repeating an update?"
 
-**Answer to speak:** Nothing is lost, because the pod only owns the socket. Every change is saved in the result store first, with an ID made of the run's epoch and a sequence number. The browser reconnects to any other pod and sends the last ID it saw, for example 3:417. The new pod reads the changes after 417, sends each changed offer once in its latest version, and continues live. If the epoch is different, or the run has expired, it sends a reset with a full snapshot. A repeated event does no harm, because the browser ignores a version it already has.
+**Answer to speak:** Nothing is lost, because the pod only owns the socket. Every change is saved in the result store first, with an ID made of the run's epoch and a sequence number. The browser reconnects to any other pod and sends the last ID it saw, for example 3:417. The new pod reads the changes after 417, sends each changed offer once in its latest version, and continues live. If the epoch is different, it sends a reset with a full snapshot. If the run has expired, the page offers a new search. A repeated event does no harm, because the browser ignores a version it already has.
 
 **Deeper explanation:** The order of the first steps matters. Subscribe first and read second. If you read first, a change that lands between the read and the subscription is missed.
 
 ```text
 on connect(last_id):
   subscribe(run)                              # 1. start listening
-  head = read HEAD(run)                       # 2. then read the position
-  if last_id is empty or its epoch != head.epoch:
-      send reset + full snapshot, id = head
-  else:
-      groups = CHANGE rows in (last_id.seq, head.seq]
-      send the latest version of each group once, id = head
-  forward later wake-ups only when seq > head.seq
+  catch_up(last_id)                           # 2. then read
+on a wake-up, and every 10 s without one:
+  catch_up(the last ID that I sent)
+
+catch_up(id):
+  head = read HEAD(run)
+  expired:                                    say so, close the stream
+  id is empty, or its epoch != head.epoch:    reset + full snapshot
+  head.seq > id.seq:                          the latest version of each group in the CHANGE rows
+                                              after id.seq, or "remove" if the group is gone
 ```
 
 A dead pod drops about 20,000 streams at once. The SSE `retry:` field tells browsers how long to wait before reconnecting. Send each browser a random value between 1 and 5 seconds, which spreads the reconnects to about 5,000 a second. Use the same trick during deployments.
@@ -332,14 +337,15 @@ A dead pod drops about 20,000 streams at once. The SSE `retry:` field tells brow
 
 **If asked:** "Your cache is down for five minutes. What happens to live searches, and how do you recover?"
 
-**Answer to speak:** Travelers lose some speed, not their results. Redis holds two things: the hot first page and the wake-up channel. Both can be rebuilt. When it's down, a gateway reads the first page from the result store, and it checks each active run for new changes every two seconds instead of waiting for a wake-up. New searches still work, because joining a run is decided in PostgreSQL. We never call suppliers again just because the cache is empty. When Redis returns, pages are written back as they're requested, so there's no big warm-up job that could overload the store.
+**Answer to speak:** Travelers lose some speed, not their results. Redis holds two things: the hot first page and the wake-up channel. Both can be rebuilt. When it's down, a gateway reads the first page from the result store, and it checks each active run for changes every two seconds instead of every ten. New searches still work, because joining a run is decided in PostgreSQL. We never call suppliers again just because the cache is empty. When Redis returns, pages are written back as they're requested, so there's no big warm-up job that could overload the store.
 
-**Deeper explanation:** Check that the fallback fits. There are 174,000 open streams. About 30% of searches start a new run, so that's 52,000 active runs with 3.3 streams each. A gateway checks each run once every two seconds, with one small read of its `HEAD` row, and shares the answer between its streams.
+**Deeper explanation:** Check that the fallback fits. There are 174,000 open streams. But only a run that's younger than five minutes can still change, and that's 174 new runs a second × 300 seconds = 52,000 runs with about 3.3 streams each. When a run is complete, the gateway tells the browser and stops checking it. One check is one small read of the `HEAD` row, shared between the streams of the run.
 
 | How streams are spread | Reads per second | Per node, 12 nodes |
 |---|---|---|
-| At random: a run's 3.3 streams sit on about 3 gateways | 80,000 | 6,700 |
-| By run ID: a run's streams sit on one gateway | 52,000 ÷ 2 s = 26,000 | 2,200 |
+| Normal day, by run ID, every 10 s | 52,000 ÷ 10 s = 5,200 | 430 |
+| Redis down, by run ID, every 2 s | 52,000 ÷ 2 s = 26,000 | 2,200 |
+| Redis down, at random: a run's 3.3 streams sit on about 3 gateways | 80,000 | 6,700 |
 
 Sharing hardly helps when streams are spread at random. That's why the load balancer routes by run ID. It has a limit per pod, so one very popular run can spill over to a second gateway.
 
@@ -357,13 +363,13 @@ Choice of cache: Redis, because I need publish/subscribe and expiry as well as k
 
 **Deeper explanation:** Three rules keep late answers safe.
 
-- **Never overwrite newer data.** Each delivery of a task carries an attempt number, taken from the queue's delivery count. If attempt 2 was applied, a late attempt 1 is dropped.
-- **Never resurrect an expired run.** The conditional write fails when the `HEAD` row is gone.
+- **Never overwrite newer data.** Each answer carries the time when its call started. If a later call was applied, an earlier one is dropped. (The queue's delivery count doesn't work here, because a task that was published twice has two counts.)
+- **Never resurrect an expired run.** The conditional write checks `expires_at`, and each row gets only the time that its run has left.
 - **Never reorder the page under the user's finger.** The page inserts a "1 cheaper fare" bar and applies it when tapped.
 
 A useful weekly report has one row per supplier: percentage late, percentage of wins, wins that came late, and cost per winning offer.
 
-**Trade-off and limits:** The slow lane uses connections and may cost money for answers nobody sees. I'd cap it at about 10% of the open calls and close it first under load.
+**Trade-off and limits:** The slow lane is bigger than it sounds. One percent of 6,960 calls a second, open for two minutes, is 8,400 connections, almost as many as all normal calls together. A waiting call needs a little memory and no thread, so I'd allow 10,000 and close this lane first under load. If two percent were late, I'd have to choose, and drop the suppliers that rarely win.
 
 **Likely cross-question:** "What if the traveler has already left?" The answer still helps the next person who joins the run, so I let it finish while the run can be joined. After that I cancel it.
 
@@ -379,7 +385,7 @@ A useful weekly report has one row per supplier: percentage late, percentage of 
 |---|---|---|
 | Before the call | Task unacknowledged | Runs once elsewhere |
 | After the answer, before the save | Task unacknowledged, answer lost | One extra paid call |
-| After the save, before the acknowledgement | Answer saved, task returns | A second answer, higher attempt number, replaces the first |
+| After the save, before the acknowledgement | Answer saved, task returns | A second answer from a later call replaces the first |
 
 Set the visibility timeout just above the soft limit, about 5 seconds, and extend it with a heartbeat while a slow-lane call is still running. A redelivered task checks its deadline first. If the run can't use the answer any more, the task is recorded as skipped instead of being called.
 
@@ -431,5 +437,6 @@ Migration order: measure win rate per supplier; run the smaller first wave for 5
 
 - **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorized browser session. Dates, roles and what each source does not say are in the [evidence ledger](evidence.md#1-flight-search-aggregation).
 - **Already in this playbook:** [the longer flight chapter](../06-round3-flight-aggregation.md) and [the beginner walkthrough](../individual-solutions/round3/01-flight-search-20-200-suppliers.md). This answer keeps their traffic assumption of 5 million searches a day with a 10× peak.
-- **Checked while writing (23 December 2026):** the [WHATWG server-sent events specification](https://html.spec.whatwg.org/multipage/server-sent-events.html) for `Last-Event-ID`, `retry` and the missing custom headers, and the [Cassandra batch documentation](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html) for single-partition isolation.
+- **Checked while writing (23 December 2026):** the [WHATWG server-sent events specification](https://html.spec.whatwg.org/multipage/server-sent-events.html) for `Last-Event-ID`, `retry` and the missing custom headers, and the [Cassandra batch documentation](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html) for single-partition isolation. On 25 December: Kafka's [`acks=all`](https://kafka.apache.org/41/generated/producer_config.html) and [`min.insync.replicas`](https://kafka.apache.org/41/generated/topic_config.html), which together give "a write counts only when at least two have it".
+- **Tested:** 20,000 random searches with repeated, reordered and withdrawn answers, lost wake-ups and rebuilt runs. The page always ended with the same offers as the store. And on PostgreSQL 17, 80 identical searches at the same time started one run.
 - **My own reasoning:** the shared run, the epoch and change number, the two supplier limits, the numbers and the follow-up answers. None of it describes Agoda's real system.

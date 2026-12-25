@@ -76,9 +76,9 @@
 <path d="M1246.5 618H1412.0" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/>
 <text x="1329.2" y="594.0" text-anchor="middle" font-size="14.5" fill="#17222E">11. conditional batch:</text>
 <text x="1329.2" y="611.0" text-anchor="middle" font-size="14.5" fill="#17222E">offers + change 417</text>
-<rect x="602.7" y="629.0" width="294.5" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
+<rect x="491.1" y="629.0" width="517.8" height="19" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M1246.5 653H253.5" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
-<text x="750.0" y="646.0" text-anchor="middle" font-size="14.5" fill="#17222E">12. wake-up through Redis: this run changed</text>
+<text x="750.0" y="646.0" text-anchor="middle" font-size="14.5" fill="#17222E">12. wake-up through Redis: this run changed (or found by the check every 10 s)</text>
 <rect x="117.8" y="664.0" width="106.0" height="36" fill="#FFFFFF" fill-opacity="0.9"/>
 <path d="M253.5 705H88.0" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/>
 <text x="170.8" y="681.0" text-anchor="middle" font-size="14.5" fill="#17222E">13. event 3:417</text>
@@ -102,7 +102,7 @@
 <text x="170.8" y="947.0" text-anchor="middle" font-size="14.5" fill="#17222E">18. send 418–421,</text>
 <text x="170.8" y="964.0" text-anchor="middle" font-size="14.5" fill="#17222E">then live again</text>
 <rect x="58.0" y="986" width="391.0" height="46" rx="4" fill="#FFF3D6" stroke="#A0741A" stroke-width="1.4"/>
-<text x="253.5" y="1004" text-anchor="middle" font-size="14" fill="#17222E">Different epoch or run expired:</text>
-<text x="253.5" y="1021" text-anchor="middle" font-size="14" fill="#17222E">send reset + full snapshot + its ID</text>
+<text x="253.5" y="1004" text-anchor="middle" font-size="14" fill="#17222E">Different epoch: reset + full</text>
+<text x="253.5" y="1021" text-anchor="middle" font-size="14" fill="#17222E">snapshot. Expired: search again</text>
 <g font-size="14" fill="#46535F"><path d="M30 1091h42" stroke="#2C3E50" stroke-width="2" marker-end="url(#a)"/><text x="82" y="1096">synchronous call</text><path d="M218 1091h42" stroke="#7B8794" stroke-width="1.6" marker-end="url(#r)"/><text x="270" y="1096">response</text><path d="M356 1091h42" stroke="#2C3E50" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#a)"/><text x="408" y="1096">asynchronous message</text></g>
 </svg>
