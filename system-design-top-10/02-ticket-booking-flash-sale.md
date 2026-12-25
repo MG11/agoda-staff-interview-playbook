@@ -31,7 +31,7 @@
 | 15 | 57–60 | 3 min | Recap and questions | Spoken summary |
 
 <!-- workload -->
-**Workload check:** about 1,760 words to say, or 14 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 16 minutes. That leaves about 30 minutes for questions, pauses and redirection.
+**Workload check:** about 1,900 words to say, or 15 minutes at 130 words a minute. Writing about half of the board text and drawing both diagrams adds an estimated 19 minutes. That leaves about 26 minutes for questions, pauses and redirection.
 
 ## 1. Clarify scope [00–02 min | 2 min]
 
@@ -53,7 +53,7 @@
 
 1. Show the event, the seat map and the full price with all fees.
 2. Join a waiting room, see an honest estimate, and enter in a fair order.
-3. Hold exact seats, the best seats available, or a number of standing places. All or nothing.
+3. Hold exact seats or a number of standing places. All or nothing.
 4. Pay within ten minutes and get a confirmed order with tickets.
 5. Return tickets to the sale when a hold expires or a payment fails.
 
@@ -82,12 +82,13 @@
 
 I'd load-test one database at 2,000 hold attempts a second. A buyer tries about four times, because popular seats are taken while they click. So we can let in 500 people a second. If 60% of them buy, that's 300 orders a second, and the stock is gone in under three minutes. Letting in all five million would take almost three hours, so the page has to change its message within minutes, not at the end of the queue.
 
-**Board:** 5M people in 60 s, 100,000 tickets, 2 per order, a 2 MB page, 4 hold attempts per buyer, 60% of admitted people buy. Ordinary day: 2M visitors × 10 reads, 100,000 orders of 2 KB.
+**Board:** 5M people in 60 s, 100,000 tickets, 2 per order, a 2 MB page, 4 hold attempts per buyer, 60% of admitted people buy. 100 B per person in the queue store. Ordinary day: 2M visitors × 10 reads, 100,000 orders of 2 KB.
 
 | Quantity | Calculation | Result | What it decides |
 |---|---|---|---|
 | Ordinary day | reads: 20M ÷ 86,400; orders: 100,000 ÷ 86,400 | 231/s; 1.2/s | The average tells us nothing |
 | Peak arrivals | 5M ÷ 60 s | 83,000/s | A queue before everything |
+| Joins saved | 5M ÷ 60 s; 5M × 100 B | 83,000 writes/s; 0.5 GB | A key-value store, split by account |
 | People who can win | 50,000 orders ÷ 5M | 1% | Tell the rest early |
 | Page download | 83,000/s × 2 MB | 167 GB/s (1.3 Tbit/s) | CDN only |
 | Queue status checks | 5M ÷ 5 s, 0.5 KB each | 1M/s; 500 MB/s (4 Gbit/s) | One shared file on the CDN |
@@ -109,13 +110,13 @@ I'd load-test one database at 2,000 hold attempts a second. A buyer tries about 
 | Section stock | `event_id, section_id, bucket` | `capacity`, `held`, `sold` |
 | Account limit | `event_id, account_id` | `held`, `sold`; at most 4 together |
 | Hold | `hold_id` | `ACTIVE → PAYING → CONFIRMED` or `RELEASED` |
-| Order, payment attempt | `order_id`, `attempt_id` | One order per hold; one provider key per attempt |
+| Order, payment attempt | `order_id`, `attempt_id` | One order per hold; one open attempt per order; one provider key per attempt |
 
 **Decision:** `ACTIVE` ends by time. `PAYING` ends only with a definite payment result.
 
 ## 6. APIs [16–20 min | 4 min]
 
-**Say:** Joining returns a place, which is a number between 0 and 1. The cursor is one small public file that says how far the queue has moved. The browser compares the two by itself, so a million checks a second never reach us. The hold call needs a pass and an idempotency key. It returns every seat or none, and on a conflict it suggests neighbors. The client never sends a price.
+**Say:** Joining returns a place. For everyone in the draw, that's a number between 0 and 1. The cursor is one small public file that says how far the queue has moved. The browser compares the two by itself, so a million checks a second never reach us. The hold call needs a pass and an idempotency key. It returns every seat or none, and on a conflict it suggests neighbors. The client never sends a price.
 
 **Board:**
 
@@ -123,9 +124,9 @@ I'd load-test one database at 2,000 hold attempts a second. A buyer tries about 
 POST /v1/events/e_9/queue-entries
 200 {"place":0.0082,"place_token":"<signed: event, account, place>"}
 
-GET  /v1/events/e_9/cursor                        (CDN, 1-2 s old at most)
+GET  /v1/events/e_9/cursor                        (CDN, at most 3 s old)
 200 {"cursor":0.0083,"state":"SELLING","crowd":5000000}
-GET  /v1/events/e_9/seat-map                      (CDN, 1-2 s old at most)
+GET  /v1/events/e_9/seat-map                      (CDN, at most 3 s old)
 200  one small file: 2 bits per seat, 25 KB for 100,000 seats
 
 POST /v1/holds        Pass: <signed, 10 min>      Idempotency-Key: 51ab
@@ -159,11 +160,12 @@ account_limit(event_id, account_id, held, sold,          PRIMARY KEY (event_id, 
 hold(hold_id PK, event_id, account_id, state, expires_at, idem_key,
      UNIQUE (event_id, account_id, idem_key))            -- index (state, expires_at)
 orders(order_id PK, hold_id UNIQUE, state, total_minor, currency)
-payment_attempt(attempt_id PK, order_id, provider_key UNIQUE, state)
+payment_attempt(attempt_id PK, order_id, provider_key UNIQUE, state,
+     UNIQUE (order_id) WHERE state <> 'FAILED')          -- never two attempts that can take money
 outbox(id PK, event_id, type, payload, published_at)
 ```
 
-`hold_item` records what each hold owns: seat IDs, or a bucket and a quantity. The waiting room uses its own small key-value store.
+`hold_item` records what each hold owns: seat IDs, or a bucket and a quantity. The waiting room uses its own key-value store, with one small row per account.
 
 **Decision:** One event, one database. A key-value store could scale further, but it would make "two seats or none" harder for no gain at 2,000 holds a second.
 
@@ -189,7 +191,7 @@ Timer workers do two jobs: they release holds that ran out of time, and they set
 
 ### A. The waiting room (3 min)
 
-**Say:** Everyone signs in first. For people waiting before the opening, the place is a keyed hash of the event ID and the account ID, turned into a number between 0 and 1. The key is a secret seed. We publish the seed's fingerprint before the sale and the seed itself afterwards, so anyone can check that their place was fair. Joining twice gives the same place, and so does losing a server. People who arrive after the opening go behind, in arrival order.
+**Say:** Everyone signs in first. For people waiting before the opening, the place is a keyed hash of the event ID and the account ID, turned into a number between 0 and 1. The key is a secret seed. We publish the seed's fingerprint before the sale and the seed itself afterwards, so anyone can check that their place was fair. Joining twice gives the same place, and so does losing a server. I store only one small row per account: "joined before the opening". People who come later get a number above 1, in arrival order, so they're behind the whole draw.
 
 The cursor is also a number. If your place is below it, you may enter. The controller moves it forward by about 500 people a second. It slows down when database or payment latency rises, and it stops when no ticket is free. Then the page says "all tickets are in baskets, some may come back". It says "sold out" only when every ticket is really sold.
 
@@ -197,7 +199,7 @@ The cursor is also a number. If your place is below it, you may enter. The contr
 
 ### B. The hold transaction (3 min)
 
-**Say:** The transaction does three things, in this order: save the hold with the buyer's key, check the account's limit, and take the seats. The key comes first for a reason. If our reply gets lost, the browser sends the same request again. Then the key exists already, and I return the first hold. If I looked at the seats first, the buyer would meet her own hold and hear "just taken". I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell. Releasing or confirming a hold is a transaction of the same kind: the seats, the hold and the account's counter always change together.
+**Say:** The transaction does three things, in this order: save the hold with the buyer's key, check the account's limit, and take the seats. The key comes first for a reason. If our reply gets lost, the browser sends the same request again. Then the key exists already, and I return the first hold. If I looked at the seats first, the buyer would meet her own hold and hear "just taken". I lock the seat rows in seat order with NOWAIT. If someone else is taking one of them right now, the request fails at once and we suggest neighbors, instead of waiting behind a lock. Standing places are one conditional update on a counter. A single counter row becomes hot, because each transaction keeps it locked for about two milliseconds, so it allows about 500 a second. I split it into 16 buckets with fixed shares. The shares add up to the real capacity, so no bucket can oversell. Releasing or confirming a hold is a transaction of the same kind: the seats, the hold and the account's counter always change together. And each one starts with a conditional update of the hold. Paying needs an active hold with time left. The timer needs one without. So they can't both win.
 
 **Board:**
 
@@ -210,26 +212,32 @@ INSERT INTO account_limit (event_id, account_id, held, sold)
 VALUES (:e, :a, 0, 0) ON CONFLICT DO NOTHING;               -- first time: create the row
 UPDATE account_limit SET held = held + 2                    -- must change 1 row
  WHERE event_id = :e AND account_id = :a AND held + sold + 2 <= 4;
+-- numbered seats:
 SELECT seat_id FROM seat                                    -- must return 2 rows
  WHERE event_id = :e AND seat_id IN ('B12','B13') AND state = 'AVAILABLE'
  ORDER BY seat_id FOR UPDATE NOWAIT;
 UPDATE seat SET state = 'HELD', hold_id = :h
  WHERE event_id = :e AND seat_id IN ('B12','B13');
+-- or standing places:
+UPDATE section_stock SET held = held + 2                    -- 0 rows: try the next bucket
+ WHERE event_id = :e AND section_id = 'F' AND bucket = :b
+   AND held + sold + 2 <= capacity;
 INSERT INTO hold_item ...;
 COMMIT;                                       -- any other wrong count: ROLLBACK, also the hold
 
-UPDATE section_stock SET held = held + 2                    -- standing: 0 rows, try next bucket
- WHERE event_id = :e AND section_id = 'F' AND bucket = :b
-   AND held + sold + 2 <= capacity;
+-- later, every change starts with one UPDATE of the hold; 0 rows: somebody was faster, stop
+--   pay       ACTIVE -> PAYING      only if expires_at > now()
+--   timer     ACTIVE -> RELEASED    only if expires_at <= now()
+--   result    PAYING -> CONFIRMED;  after a definite "no": ACTIVE again, or RELEASED
 ```
 
 **Decision:** The queue decides who may try. The conditional update decides who wins. Neither trusts the other.
 
 ## 10. Critical flow [37–42 min | 5 min]
 
-**Say:** I'll follow one buyer. She joins, watches the cursor, and gets a pass when her turn comes. She holds B12 and B13 until ten past ten. She pays. Before we call the provider, the hold moves from ACTIVE to PAYING and we save the key for this payment attempt. The provider says captured. One transaction marks the seats sold and the order confirmed.
+**Say:** I'll follow one buyer. She joins, watches the cursor, and gets a pass when her turn comes. She holds B12 and B13 until ten past ten. She pays. Before we call the provider, the hold moves from ACTIVE to PAYING, and we save the key for this payment attempt. The charge also carries the event, the seats and the account. I'll need that if we ever lose a region. The provider says captured. One transaction marks the seats sold and the order confirmed.
 
-Now the failure. The charge times out, so nobody knows whether she paid. We tell her we're checking. Ten past ten arrives, but the state is PAYING, so the seats stay held. A timer worker settles it. It asks the provider to cancel the payment. If the cancel succeeds, that payment can never charge her later, and we release the seats. If the provider says it was already captured, we confirm the order. We never release a seat just because time passed.
+Now the failure. The charge times out, so nobody knows whether she paid. We tell her we're checking. Ten past ten arrives, but the state is PAYING, so the seats stay held. A timer worker settles it. It asks the provider to cancel the payment. If the cancel succeeds, that payment can never charge her later, and we release the seats. If the provider says it was already captured, we confirm the order. While money may be moving, we never release a seat just because time passed.
 
 **Board:** diagram 2.
 
@@ -251,7 +259,7 @@ I would not trust autoscaling here. Most of the crowd arrives within a minute, a
 
 ## 12. Caching, events and repeats [46–50 min | 4 min]
 
-**Say:** The sale controller rebuilds the seat map every second, and the CDN keeps it for one or two seconds. It's a hint, and the hold is the truth. When the map is wrong, the buyer sees "just taken" and gets a suggestion. The cursor travels the same way.
+**Say:** The sale controller rebuilds the seat map every second, and the CDN keeps it for up to two seconds, so it can be three seconds old. It's a hint, and the hold is the truth. When the map is wrong, the buyer sees "just taken" and gets a suggestion. The cursor travels the same way.
 
 Events leave through the outbox, so an order can't be confirmed without its ticket message eventually being sent. Delivery is at least once. If a ticket message keeps failing, it goes to a dead-letter queue with an owner and an alert, because someone has paid for that ticket.
 
@@ -261,9 +269,9 @@ Events leave through the outbox, so an order can't be confirmed without its tick
 |---|---|
 | Joining twice or on two devices | The place is computed from the account, so it's the same place |
 | Sending the hold twice | The key is saved before the seats are checked, so the second call finds the first hold |
-| Clicking pay twice | `hold_id UNIQUE` allows one order per hold |
+| Clicking pay twice | One order per hold, and one open payment attempt per order |
 | Sending the charge again | The provider runs one attempt key only once |
-| Receiving the event twice | Ticket ID = order + seat; the second insert does nothing |
+| Receiving the event twice | Ticket ID = order + seat, or order + 1, 2, 3 for standing places; the second insert does nothing |
 
 **Decision:** Each repeat is stopped by a stored key, not by hoping that the client behaves.
 
@@ -271,14 +279,14 @@ Events leave through the outbox, so an order can't be confirmed without its tick
 
 **Say:** The table covers what breaks. The signals matter just as much, because a sale lasts minutes. I'd put five numbers on one screen. People waiting and people admitted per second. Hold success and conflict rate. The p95 time of a hold. Payments with an unknown result, and the age of the oldest. And a check every few seconds that held plus sold never passes capacity.
 
-Each number has a limit and an action. If the p95 hold time passes one second, the controller halves the cursor speed by itself. If the capacity check ever fails, we pause the sale and wake someone up.
+Each number has a limit and an action. If the p95 hold time passes one second, the controller halves the cursor speed by itself. If the capacity check ever fails, we pause the sale and wake someone up. The Booking API checks this pause itself, because thousands of people already have a pass.
 
 **Board:**
 
 | Failure | What we do |
 |---|---|
-| The database primary fails | The standby takes over in 1–2 minutes. The cursor stops and active holds are extended by the length of the pause |
-| The card provider is slow or down | Stop the cursor, keep `PAYING` holds, send no new charges |
+| The database primary fails | The standby takes over in 1–2 minutes. The sale and the timer stay paused until all active holds are extended by the length of the pause |
+| The card provider is slow or down | Pause: no new holds, no new charges. Active holds are extended, `PAYING` holds stay |
 | Waiting-room servers die | Others compute the same places from the same seed |
 | The events topic is down | Orders still confirm; tickets are sent later from the outbox |
 
@@ -286,18 +294,18 @@ Each number has a limit and an action. If the p95 hold time passes one second, t
 
 ## 14. Consistency and recovery targets [54–57 min | 3 min]
 
-**Say:** For tickets, I choose consistency. If the event database can't confirm a write, we stop selling. A two-minute pause is annoying; two people with the same seat is a refund and a bad story in the news. Each event has one home region. I wouldn't let two regions sell the same seats, because then every sale would need an agreement across an ocean.
+**Say:** For tickets, I choose consistency. If the event database can't confirm a write, we stop selling. A two-minute pause is annoying; two people with the same seat is a refund and a bad story in the news. Each event has one home region. I wouldn't let two regions sell the same seats, because then every sale would need an agreement across an ocean. If we lose that region, the last seconds of orders are missing in the copy. But every charge at the provider names the event, the seats and the account. So we write these orders again first, and then we sell what's left.
 
 **Board:**
 
 | Data | Copies | RPO | RTO |
 |---|---|---|---|
 | Seats, holds, orders | Synchronous standby in a second zone | 0 for a zone loss | 1–2 min, sale paused |
-| Places in the queue | Recomputed; late arrivals kept in 3 copies | 0 | Seconds |
+| Places in the queue | Recomputed; who joined when is kept in 3 copies | 0 | Seconds |
 | Seat map and cursor | Rebuilt from the database | Not needed | Seconds |
-| A whole region | Asynchronous copy in another region | Seconds of orders | 30–60 min: check payments, then reopen |
+| A whole region | Asynchronous copy in another region | Seconds of holds; paid orders are written again from the provider's list | 30–60 min, when no payment of that time is open any more |
 
-**Decision:** Stop rather than sell twice. After a region loss, compare the provider's payments with our orders before selling again.
+**Decision:** Stop rather than sell twice. After a region loss, write the missing orders from the provider's payments before selling again.
 
 ## 15. Recap and questions [57–60 min | 3 min]
 
@@ -356,7 +364,7 @@ The cost is small. If 0.2% of 50,000 orders are unknown, that's 100 orders, or a
 
 **Trade-off and limits:** This needs a provider that supports cancelling and looking up by our reference. If it doesn't, and we got no answer at all, I'd resend with the same idempotency key. The provider then returns its first result, or runs the charge once. After a `5xx` that doesn't help, because the provider may only repeat the stored error. Then I'd wait for its webhook and keep the seats longer.
 
-**Likely cross-question:** "What if a captured payment has no seats anyway?" The rules should prevent it, but I'd still check. A job compares captured payments with confirmed orders every few minutes. Any difference is refunded automatically and raises an alert, because it means there's a bug.
+**Likely cross-question:** "What if a captured payment has no seats anyway?" The rules should prevent it, but I'd still check. Every few minutes, a job looks for captured payments without a confirmed order. If the hold is still `PAYING`, it confirms the order in the normal way. Only if the hold was released, it refunds the money and raises an alert, because then there's a bug. After a region loss, this job stays off until the missing orders are written again.
 
 ### Follow-up 3: fairness and bots
 
@@ -367,7 +375,8 @@ The cost is small. If 0.2% of 50,000 orders are unknown, that's 100 orders, or a
 **Deeper explanation:**
 
 - **Commit, then reveal.** Before the sale, publish `SHA-256(seed)`. After it, publish `seed`. Changing the order in between would break the fingerprint.
-- **Late arrivals.** Their place is `1 + arrival order`, saved once per account. A repeated join finds the saved row.
+- **Early and late.** One row per account says whether she joined before the opening. So a second device gets the same place, also after the opening. A late place is `1 + arrival number ÷ 5M`, so the cursor passes late people at the same speed.
+- **The card limit.** The card provider gives every card number a fixed fingerprint. When a payment starts, the transaction that sets `PAYING` also adds the tickets to a row for this event and card, with the same limit of four.
 - **The pass.** Signed; includes event, account, expiry and a one-time number. A copied pass fails, because the account in the pass must match the signed-in account.
 - **Measure it.** Report tickets per card, per address and per device after each sale. A strange cluster is reviewed before tickets are sent.
 
@@ -391,7 +400,7 @@ The cost is small. If 0.2% of 50,000 orders are unknown, that's 100 orders, or a
 
 Expiry must return places to the bucket they came from. That's why `hold_item` stores the bucket number.
 
-**Trade-off and limits:** Showing "places left" now means adding 16 rows. The page uses a value that is one or two seconds old, which is fine for display.
+**Trade-off and limits:** Showing "places left" now means adding 16 rows. The page uses a value that is up to three seconds old, which is fine for display.
 
 **Likely cross-question:** "Why not move unused places between buckets?" You can, inside one transaction that lowers one capacity and raises another. I'd add it only if the end of the sale is slow in practice.
 
@@ -399,7 +408,7 @@ Expiry must return places to the bucket they came from. That's why `hold_item` s
 
 **If asked:** "You're on call for this sale. What's on your screen, and when do you stop it?"
 
-**Answer to speak:** I'd watch five numbers: people waiting and admitted each second, hold conflicts, p95 hold time, unknown payments with their oldest age, and the capacity check. Most problems need less admission, not a stop, so the controller slows down by itself first. I'd pause the whole sale in three cases: the capacity check fails, payments stop returning definite results, or the database is failing over. Pausing is safe, because it only stops the cursor. People keep their places, holds are extended, and people who are paying can finish. One person owns that button, and we practice using it before the sale.
+**Answer to speak:** I'd watch five numbers: people waiting and admitted each second, hold conflicts, p95 hold time, unknown payments with their oldest age, and the capacity check. Most problems need less admission, not a stop, so the controller slows down by itself first. I'd pause the whole sale in three cases: the capacity check fails, payments stop returning definite results, or the database is failing over. A pause is one switch that the Booking API checks: no new passes, holds or charges. It's safe, because people keep their places, holds are extended, and a payment that has started is still settled. One person owns that button, and we practice using it before the sale.
 
 **Deeper explanation:**
 
@@ -421,13 +430,13 @@ One trace ID follows a buyer from the queue to the ticket. When someone says "I 
 
 **If asked:** "Ten concerts go on sale together, with fifty million people. What breaks first?"
 
-**Answer to speak:** The payment provider breaks first. The crowd side scales well: pages and the cursor are on the CDN, and a place is calculated, not stored, so I just add servers. Each concert has its own database, so ten concerts are ten separate systems. But they all share one payment provider. Ten times 300 charges a second is 3,000, and a single provider account may not allow that. So I'd spread the openings over an hour, agree a higher limit, and add a second provider for new attempts. I'd also give each concert its own share of the payment capacity, so one can't starve the others.
+**Answer to speak:** The payment provider breaks first. The crowd side scales well: pages and the cursor are on the CDN, and a place is calculated, with one small row per account, so I just add servers. Each concert has its own database, so ten concerts are ten separate systems. But they all share one payment provider. Ten times 300 charges a second is 3,000, and a single provider account may not allow that. So I'd spread the openings over an hour, agree a higher limit, and add a second provider for new attempts. I'd also give each concert its own share of the payment capacity, so one can't starve the others.
 
 **Deeper explanation:**
 
 | Part | One concert | Ten concerts | Change |
 |---|---|---|---|
-| Arrivals | 83,000/s | 833,000/s | More CDN and waiting-room servers; no shared state |
+| Arrivals | 83,000/s | 833,000/s | More CDN, waiting-room servers and queue-store nodes |
 | Holds | 2,000/s | 20,000/s in total | One database each; still 2,000/s per database |
 | Charges | 300/s | 3,000/s | Staggered openings, second provider, a share per concert |
 | Tickets to send | 100,000 | 1,000,000 | The topic absorbs it; delivery takes longer |
@@ -443,4 +452,6 @@ A second provider is used only for **new** attempts. An attempt with an unknown 
 - **Prompt evidence:** the reports linked at the top, read on 23 December 2026 in an authorized browser session. Details and limits are in the [evidence ledger](evidence.md#2-ticket-and-concert-booking-flash-sale).
 - **Already in this playbook:** [the longer booking chapter](../07-round3-booking-and-flash-sales.md), [the ticket walkthrough](../individual-solutions/round3/02-ticket-booking-system.md) and [the concert walkthrough](../individual-solutions/round3/08-concert-booking-flash-sale.md). This answer keeps the concert page's crowd of 5 million people for 100,000 tickets, and its rule that an order is confirmed only after the money is captured.
 - **Checked while writing (23 December 2026):** the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html) for `FOR UPDATE NOWAIT`, and [Stripe's page on cancelling a payment intent](https://docs.stripe.com/api/payment_intents/cancel): once it is cancelled, it makes no further charges, but a payment that is still processing usually can't be cancelled.
+- **Checked on 25 December 2026:** Stripe's [metadata](https://docs.stripe.com/api/metadata), with room for the seats of an order, and the [card fingerprint](https://docs.stripe.com/api/cards/object).
+- **Tested on PostgreSQL 17:** 480 holds that end at the moment when the buyer pays. With "read first, then write", 19 were paid and released at the same time. With one conditional update, none. Also: repeated confirmations, five clicks on "pay", six accounts with one card, and a retry after a lost reply.
 - **My own reasoning:** the computed place, the cursor, the settle-then-release rule, the numbers and the follow-up answers. None of it describes Agoda's real system.

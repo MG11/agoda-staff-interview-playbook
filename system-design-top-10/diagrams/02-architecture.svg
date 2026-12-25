@@ -72,7 +72,7 @@
 <path d="M536 496A85.0 9 0 0 1 706 496V570A85.0 9 0 0 1 536 570Z" fill="#E6F5EC" stroke="#2E7D54" stroke-width="2"/>
 <path d="M536 496A85.0 9 0 0 0 706 496" fill="none" stroke="#2E7D54" stroke-width="2"/>
 <text x="621.0" y="523.6" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Queue store</text>
-<text x="621.0" y="542.6" text-anchor="middle" font-size="15" fill="#46535F">late arrivals,</text>
+<text x="621.0" y="542.6" text-anchor="middle" font-size="15" fill="#46535F">who joined when,</text>
 <text x="621.0" y="561.6" text-anchor="middle" font-size="15" fill="#46535F">passes used</text>
 </g>
 <g id="db">
@@ -96,7 +96,7 @@
 <g id="tkt">
 <rect x="1052" y="662" width="170" height="76" rx="9" fill="#F1EAFB" stroke="#7350AE" stroke-width="2"/>
 <text x="1137.0" y="696.1" text-anchor="middle" font-size="17.5" font-weight="bold" fill="#17222E">Ticket worker</text>
-<text x="1137.0" y="715.1" text-anchor="middle" font-size="15" fill="#46535F">one per seat sold</text>
+<text x="1137.0" y="715.1" text-anchor="middle" font-size="15" fill="#46535F">one per place sold</text>
 </g>
 <g id="mail">
 <rect x="1310" y="662" width="170" height="76" rx="4" fill="#FCEAE8" stroke="#B4483E" stroke-width="2"/>
